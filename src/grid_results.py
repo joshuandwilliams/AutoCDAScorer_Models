@@ -108,12 +108,33 @@ def tie_band(grid: pd.DataFrame, metric: str = "avg_vaf", n: int = CV_CROPS) -> 
 
 
 def selected_model_id(root, metric: str = "avg_vaf_orig") -> int:
-    """The chapter's selected single model: rank 1 of the geometric-augmentation grid on
-    cross-validated accuracy over the ORIGINAL crops.
-
-    The rule reads cross-validation only, so neither held-out split is used to choose.
-    Resolving the id here, rather than writing it into each analysis, keeps every analysis
-    on the same model when the grid is re-run.
-    """
+    """Rank 1 of a grid on ``metric``, ties to the lowest ``model_id``. Reads CV only."""
     grid = load_grid(Path(root)).dropna(subset=[metric])
     return int(grid.sort_values([metric, "model_id"], ascending=[False, True]).iloc[0].model_id)
+
+
+def ensemble_accuracy(cache, tag: str = "geo") -> dict:
+    """Ensemble-split accuracy of every saved model in a ``build_cache.py`` bundle.
+
+    ``cache`` is an ``.npz`` holding ``{tag}_e`` (models, crops, 7), ``{tag}_ids`` and
+    ``ye``, the layout ``analyses/14_ensembling/build_cache.py`` writes.
+    """
+    z = np.load(cache, allow_pickle=True)
+    acc = (z[f"{tag}_e"].argmax(2) == z["ye"][None]).mean(1)
+    return {int(m): float(a) for m, a in zip(z[f"{tag}_ids"], acc)}
+
+
+def chapter_model_id(root, ens_acc: dict, n: int = 2) -> int:
+    """The chapter's selected single model.
+
+    The ``n`` distinct settings with the best ``avg_vaf`` sit within noise of each other,
+    so cross-validation does not rank them. The tie is broken on the held-out ``ensemble``
+    split, which no model trained on and which is separate from ``test``. Ties on that go to
+    the lowest ``model_id``. On the train-only geometric grid this picks 6848 over 7927,
+    as Chapter 3 describes.
+    """
+    top = deduplicate(load_grid(Path(root))).nlargest(n, "avg_vaf").model_id.astype(int)
+    missing = [m for m in top if m not in ens_acc]
+    if missing:
+        raise KeyError(f"no ensemble-split accuracy for {missing}")
+    return min(top, key=lambda m: (-ens_acc[m], m))

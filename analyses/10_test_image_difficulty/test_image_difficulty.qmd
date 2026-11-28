@@ -569,12 +569,13 @@ _P["ordinal regression"] = _nd.ordinal_regression.to_numpy()
 
 # The two augmented-training CNNs, added so the comparison spans training regimes as well as
 # model families. Cached alongside the others; delete aug_predictions.npz to rebuild.
-# The geometric CNN is the chapter's selected model (rank 1 on avg_vaf_orig); the cGAN CNN
+# The geometric CNN is the chapter's selected model (grid_results.chapter_model_id); the cGAN CNN
 # is the top of its grid on avg_vaf. Both ids are resolved from the grids, not written in.
 _AUG = CACHE / "aug_predictions.npz"
 _GEO_DIR = ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"
 _CGAN_DIR = ROOT / "models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal"
-GEO_ID = _gr.selected_model_id(_GEO_DIR)
+GEO_ID = _gr.chapter_model_id(_GEO_DIR, _gr.ensemble_accuracy(
+    ROOT / "analyses/14_ensembling/pred_cache/probs.npz"))
 CGAN_ID = _gr.selected_model_id(_CGAN_DIR, "avg_vaf")
 _AUG_SRC = {"CNN, geometric aug": _GEO_DIR / f"results/*_{GEO_ID}/model.keras",
             "CNN, cGAN aug": _CGAN_DIR / f"results/*_{CGAN_ID}/model.keras"}
@@ -642,7 +643,7 @@ predictions. So both rows are normalised before subtracting, and each cell is a 
 row proportion.
 
 ```{python}
-#| fig-cap: "Selected best model (geometric-augmentation CNN 6843) minus human raters, as a change in row proportion on the 308 test CDAs."
+#| fig-cap: "Selected best model (geometric-augmentation CNN 7928) minus human raters, as a change in row proportion on the 308 test CDAs."
 # 4b-ii.1
 from matplotlib.patches import Rectangle as _Rect
 
@@ -653,8 +654,8 @@ from matplotlib.patches import Rectangle as _Rect
 # zero column and the two are then directly comparable.
 _hum = pd.read_csv(ROOT / "analyses/02_human_performance/thesis_plots/human_confusion_matrix.csv",
                    index_col=0).to_numpy(dtype=float)
-# Model GEO_ID from models/07, the chapter's selected best model: rank 1 of 8,640 on
-# validation accuracy over original crops. NOT _P["CNN"],
+# Model GEO_ID from models/07, the chapter's selected best model: the better of the top two
+# settings by avg_vaf on the ensemble split. NOT _P["CNN"],
 # which is 3606, the top of the unaugmented grid.
 BEST_MODEL = "CNN, geometric aug"
 _cnn_cm = np.zeros((7, 7))

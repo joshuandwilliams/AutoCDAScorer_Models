@@ -13,8 +13,8 @@ Date: 09/09/2026
 
 **Goal:**
 
-Take the chapter's chosen best CNN from the geometric-augmentation grid search, the top
-model by `avg_vaf_orig`. Ask *where in the image it looks* when it gives a severity
+Take the chapter's chosen best CNN from the geometric-augmentation grid search: the
+better of its top two settings by `avg_vaf`, judged on the ensemble split. Ask *where in the image it looks* when it gives a severity
 score. Make two independent attribution maps, **Grad-CAM** and **SHAP**. Measure how much
 of each falls inside the **cell death area segmented by Otsu's method**, using the
 segmentation from the dataset repository. Show examples where attention falls on the
@@ -120,22 +120,26 @@ def to_rgb(img):
 
 ### 1.2 The model under study
 
-The top model by `avg_vaf_orig` in the geometric-augmentation grid. `analyses/08` showed
+The chapter's selected model from the geometric-augmentation grid. The two settings with
+the best `avg_vaf` are within noise of each other, so the one with the better accuracy on
+the held-out ensemble split is taken. `analyses/08` showed
 that the ranking within the top cluster is noise. So this is "a typical best model", not
 "the best model".
 
 ```{python}
 # 1.2
 # The chapter's selected best model, from the geometric-augmentation run rather than the
-# unaugmented grid: rank 1 on avg_vaf_orig, the rule grid_results.selected_model_id
-# applies for every analysis. It uses cross-validation only.
+# unaugmented grid, resolved by grid_results.chapter_model_id as in every analysis: the
+# top two settings by avg_vaf, tie broken on ensemble-split accuracy. The ensemble-split
+# predictions come from analyses/14_ensembling/build_cache.py.
 SEARCH = repo_root / "models" / "07_Medoid_CNN_GeomAug" / "03_MatchLargestClass_TrainVal"
+sys.path.append(str(repo_root / "src"))
+from grid_results import chapter_model_id, ensemble_accuracy  # noqa: E402
 
-# Resolve the top model from the results CSV rather than hard-coding a directory name,
-# so this cannot silently point at a stale model if the grid is ever re-run.
+# Resolved from the grid rather than hard-coded, so this cannot silently point at a stale
+# model if the grid is ever re-run.
 _res = pd.read_csv(SEARCH / "random_search_results.csv").drop_duplicates("model_id")
-_rank_col = "avg_vaf_orig"
-BEST_ID = int(_res.dropna(subset=[_rank_col]).sort_values(_rank_col, ascending=False).iloc[0].model_id)
+BEST_ID = chapter_model_id(SEARCH, ensemble_accuracy(repo_root / "analyses/14_ensembling/pred_cache/probs.npz"))
 MODEL_DIR = next((SEARCH / "results").glob(f"*_{BEST_ID}"))
 
 model = keras.models.load_model(MODEL_DIR / "model.keras")
@@ -860,20 +864,20 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
 ## 7. Interpretation and Discussion
 
 - **The main overlap number mostly reflects the crops' geometry, not what the model sees.**
-  SHAP puts 80% of its attention inside the lesion, against a baseline of 45% for even
+  SHAP puts 83% of its attention inside the lesion, against a baseline of 45% for even
   attention. That looks like a large effect until the comparison is made fair. A centred
-  Gaussian with sigma=12px, a fixed blob that never sees the image, scores 82%, which is
-  still higher than the model. The crop is the rater's bounding box around the lesion, so the
+  Gaussian with sigma=12px, a fixed blob that never sees the image, scores 82%, almost as
+  high as the model. The crop is the rater's bounding box around the lesion, so the
   target is reliably central. Favouring the centre alone gives most of the apparent
   agreement.
 
 - **What survives a matched null is small but real, and larger with the medoid crop than
   with the centre-of-overlap crop.** Scoring each map against a *different* crop's lesion
   keeps size and centrality the same, and removes only the match to each image. SHAP beats
-  that null by 0.0131 EBPG (p = 3e-5, 168 of 264 images). Grad-CAM's gap of 0.0056 is not
-  significant (p = 0.23, 135 of 264). An earlier run on the centre-of-overlap crops gave
+  that null by 0.0193 EBPG (p = 1e-8, 187 of 264 images). Grad-CAM's gap of 0.0049 is not
+  significant (p = 0.10, 143 of 264). An earlier run on the centre-of-overlap crops gave
   SHAP only 0.0046. Its cache is no longer in the repository. Switching to the medoid box
-  made the image-specific part about three times larger. The
+  made the image-specific part about four times larger. The
   reason is geometric. The medoid box is the one the other raters' boxes agree with most.
   The lesion fills 45% of it, against 51% of the centre-of-overlap crop. That leaves more
   leaf outside the lesion, which a map that favours the centre cannot take credit for.
@@ -881,16 +885,16 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
   that the margin is small, but that the obvious baseline is the wrong one.
 
 - **Grad-CAM fails here because of the architecture, not the method or the model.** At the
-  last convolution, its lift is −0.007 and its pointing game 0.242, below the area
+  last convolution, its lift is +0.008 and its pointing game 0.242, below the area
   baseline of 0.452. Section 4.4 finds the cause. The same computation gives a lift of
-  +0.082 at the 29x29 convolution and +0.171 at the 12x12 one. The last layer is 4x4, so
+  +0.108 at the 29x29 convolution and +0.159 at the 12x12 one. The last layer is 4x4, so
   the map has 16 values. Its maximum can only be at one of 16 grid points, most of them
   near the edge, while the baseline counts pixel area. These cannot be compared at that
   resolution. That is why the pointing game can fall below "chance" without the model
   doing anything odd. Any Grad-CAM result on a network this small should give the size of
   the feature map.
 
-- **The two methods disagree far more than expected.** For 118 of 264 images, the maps are
+- **The two methods disagree far more than expected.** For 121 of 264 images, the maps are
   *negatively* correlated pixel by pixel. Hypothesis 3 predicted agreement on the rough
   location and differences in detail. At 4x4, Grad-CAM has no rough location to
   agree on. So the disagreement says little about the model. It is dominated
@@ -899,15 +903,15 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
   clearly wrong answer.
 
 - **Attention avoids the background, which is the one clear positive result.** SHAP puts
-  2.4% of its energy on dark background, which is 6.1% of the pixels. It puts 17.6% on leaf
+  2.3% of its energy on dark background, which is 6.1% of the pixels. It puts 14.6% on leaf
   outside the lesion, which is 48.8% of the pixels. Both get less than their share of the
   area, so hypothesis 4 holds. The little attention outside the lesion falls on leaf, not
   on the black surround. The model is not using the crop border or the padding.
 
-- **Looking at the lesion is NOT linked to being right on these crops.** SHAP lift is
-  slightly higher on correctly scored crops than on errors (median +0.370 against +0.360),
-  with Mann-Whitney p = 0.37. For Grad-CAM, p = 0.78. On EBPG itself, rather than the
-  lift, the same comparison gives p = 0.58 for SHAP and 0.43 for Grad-CAM. The model the
+- **Looking at the lesion is NOT linked to being right on these crops.** SHAP lift is the
+  same on correctly scored crops and on errors (median +0.395 against +0.403), with
+  Mann-Whitney p = 1.0. For Grad-CAM, p = 0.19. On EBPG itself, rather than the lift, the
+  same comparison gives p = 0.63 for SHAP and 0.44 for Grad-CAM. The model the
   train-only grid selected did reach p = 0.048 on SHAP lift, and the centre-of-overlap
   crops p = 0.004. So the link depends on the model and the crop, and should not be
   relied on. The model's errors do not come

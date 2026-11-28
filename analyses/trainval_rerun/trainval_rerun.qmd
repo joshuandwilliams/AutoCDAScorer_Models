@@ -68,7 +68,10 @@ import matplotlib.pyplot as plt
 plt.rcParams.update({"figure.dpi": 120})
 ROOT = Path.cwd().parents[1]
 sys.path.append(str(ROOT / "src"))
-from grid_results import deduplicate, load_grid, selected_model_id, standard_error, tie_band  # noqa: E402
+from grid_results import (  # noqa: E402
+    chapter_model_id, deduplicate, ensemble_accuracy, load_grid, selected_model_id,
+    standard_error, tie_band,
+)
 import base_dataset  # noqa: E402
 
 GRIDS = {
@@ -271,11 +274,12 @@ below the best setting of every unaugmented grid. Ranked on real crops only, its
 The chapter needs one representative model, for SHAP and for the model summary. Its
 analyses and its text describe two rules:
 
-- **CV only.** Rank 1 of the geometric grid on `avg_vaf_orig`. `analyses/12`, `14` and
-  `10` use this, through `grid_results.selected_model_id`.
 - **Tie broken on the ensemble split.** The two settings with the best `avg_vaf` are
   within noise of each other, so the one with the better ensemble-split accuracy is
-  chosen. Chapter 3's selection paragraph describes this.
+  chosen. Chapter 3's selection paragraph describes this. Every analysis on this branch
+  uses it, through `grid_results.chapter_model_id`.
+- **CV only.** Rank 1 of the geometric grid on `avg_vaf_orig`. The analyses on `main`
+  used this as a stand-in, because on the old grid it gives the same model.
 
 ```{python}
 # 5.1
@@ -299,6 +303,12 @@ for v in ("old", "new"):
                      "avg_vaf_orig": g.loc[m, "avg_vaf_orig"], "ensemble": e, "test": t,
                      "test near-miss": g.loc[m, "test_nearmiss"]})
 SEL = pd.DataFrame(rows)
+# The branch's analyses resolve the model through grid_results.chapter_model_id, from the
+# cache analyses/14 builds. It must agree with the tie-break computed here.
+_chap = chapter_model_id(GRIDS["geo", "new"],
+                         ensemble_accuracy(ROOT / "analyses/14_ensembling/pred_cache/probs.npz"))
+assert _chap == SEL.query('version == "new" and rule.str.startswith("top 2")').model.iloc[0]
+print(f"grid_results.chapter_model_id on the new grid: {_chap}")
 SEL.round(4)
 ```
 
@@ -306,11 +316,13 @@ On the old grid both rules choose 6848, which scores 66.88% on test. That reprod
 chapter. On the new grid they disagree. The CV-only rule picks 6843, and the tie-break
 picks 7928. Both score 65.91% on test, with the same 99.03% near-miss. The choice changes
 the model named in the text and the SHAP maps, not the reported accuracy. This branch uses
-6843 throughout, because that rule uses no held-out data.
+the chapter's tie-break, so 7928, throughout.
 
-The chapter's argument for the tie-break was that 7927, the old rank-1 setting, lost
-5.18 pp from cross-validation to test. The new rank-1 setting, 7928, loses 0.97 pp. That
-example no longer supports the paragraph.
+The tie-break now keeps the rank-1 setting. 7928 leads 6794 by 0.04 pp of `avg_vaf` and by
+1.76 pp on the ensemble split. The chapter's argument for the tie-break was that 7927, the
+old rank-1 setting, lost 5.18 pp from cross-validation to test. The new rank-1 setting
+loses 0.97 pp. That example, and the sentence that a lower-ranked model can consistently
+beat the top one on unseen data, no longer hold on this grid.
 
 ---
 
@@ -345,7 +357,7 @@ for v in ("old", "new"):
     pred_e = np.stack([pe[k].mean(0), ord_e]).mean(0).argmax(1)
     pred_t = np.stack([pt[k].mean(0), ord_t]).mean(0).argmax(1)
     err = pred_t != yt
-    sel = SEL[(SEL.version == v) & SEL.rule.str.startswith("CV only")].model.iloc[0]
+    sel = SEL[(SEL.version == v) & SEL.rule.str.startswith("top 2")].model.iloc[0]
     _, ptt, _ = PRED["geo", v]
     single = ptt[int(np.where(ids == sel)[0][0])].argmax(1)
     d = ((pred_t == yt).astype(float)[RNG].mean(1) - (single == yt).astype(float)[RNG].mean(1))
@@ -379,7 +391,7 @@ all three differ.
 ATTR = ROOT / "analyses/12_cnn_attention_vs_lesion/attr_cache"
 rows = {}
 for v in ("old", "new"):
-    m = SEL[(SEL.version == v) & SEL.rule.str.startswith("CV only")].model.iloc[0]
+    m = SEL[(SEL.version == v) & SEL.rule.str.startswith("top 2")].model.iloc[0]
     d = pd.read_csv(ATTR / f"overlap_metrics_{m}.csv")
     ratio = (d.shap_ebpg / d.lesion_fraction) / ((1 - d.shap_ebpg) / (1 - d.lesion_fraction))
     rows[f"{v} ({m})"] = {"images": len(d), "median inside/outside SHAP per pixel": ratio.median(),
@@ -393,11 +405,11 @@ The inside/outside ratio is the mean SHAP attribution per pixel inside the Otsu 
 the mean outside it. The IoU compares the mask with the same number of top-SHAP pixels.
 The centred-circle reference of 0.762 depends on the masks only, so it does not change.
 
-The new model concentrates slightly more inside the lesion, 6.52 times against 5.85, and
-traces its shape slightly less, 0.546 against 0.569. Both chapter claims survive. The
-attribution sits on the lesion, and it covers only part of it, well below the circle's
-0.762. The IoU is now the same on correctly and wrongly scored images, which strengthens
-the chapter's point that errors do not come from looking in the wrong place.
+The new model concentrates more inside the lesion, 8.66 times against 5.85, and traces its
+shape about as well, 0.580 against 0.569. Both chapter claims survive. The attribution sits
+on the lesion, and it covers only part of it, well below the circle's 0.762. The IoU on
+correctly and wrongly scored images is again close, 0.589 against 0.562, so errors still
+do not come from looking in the wrong place.
 
 ---
 
@@ -410,9 +422,8 @@ the train+val grids.
 ```{python}
 # 8.1
 g, c, e = GEO, CG, ENS
-sel_old = SEL[(SEL.version == "old") & SEL.rule.str.startswith("CV only")].iloc[0]
-sel_new = SEL[(SEL.version == "new") & SEL.rule.str.startswith("CV only")].iloc[0]
-tb_new = SEL[(SEL.version == "new") & SEL.rule.str.startswith("top 2")].iloc[0]
+sel_old = SEL[(SEL.version == "old") & SEL.rule.str.startswith("top 2")].iloc[0]
+sel_new = SEL[(SEL.version == "new") & SEL.rule.str.startswith("top 2")].iloc[0]
 P = POOLTAB
 shap = pd.DataFrame(rows)
 pct = lambda x: f"{100 * x:.2f}%"
@@ -434,7 +445,7 @@ TAB = [
     ("Results: cGAN", "its CV on generated / real", f"{pct(c.loc['best: CV on generated', 'old'])} / {pct(c.loc['best: CV on real', 'old'])}", f"{pct(c.loc['best: CV on generated', 'new'])} / {pct(c.loc['best: CV on real', 'new'])}"),
     ("Results: cGAN", "best on real-crop CV: CV / test", f"{pct(c.loc['best on real-crop CV: avg_vaf_orig', 'old'])} / {pct(c.loc['best on real-crop CV: test', 'old'])}", f"{pct(c.loc['best on real-crop CV: avg_vaf_orig', 'new'])} / {pct(c.loc['best on real-crop CV: test', 'new'])}"),
     ("Discussion: cGAN", "CV gap, generated minus real", f"{c.loc['best: generated minus real (pp)', 'old']:.2f} pp", f"{c.loc['best: generated minus real (pp)', 'new']:.2f} pp"),
-    ("Results: selection", "selected model", f"{sel_old.model:.0f}", f"{sel_new.model:.0f} (CV only) or {tb_new.model:.0f} (tie-break)"),
+    ("Results: selection", "selected model", f"{sel_old.model:.0f}", f"{sel_new.model:.0f}"),
     ("Results: selection", "its ensemble / test accuracy", f"{pct(sel_old.ensemble)} / {pct(sel_old.test)}", f"{pct(sel_new.ensemble)} / {pct(sel_new.test)}"),
     ("Results: SHAP", "median inside/outside attribution", f"{shap.iloc[1, 0]:.2f}x", f"{shap.iloc[1, 1]:.2f}x"),
     ("Results: SHAP", "median SHAP IoU (circle 0.762)", f"{shap.iloc[2, 0]:.3f}", f"{shap.iloc[2, 1]:.3f}"),
@@ -470,13 +481,13 @@ pd.DataFrame(TAB, columns=["section", "quantity", "old (thesis)", "new"])
   crops, at 98.88% against 70.34% on real ones, and scores 53.57% on test. No ranking puts
   it above the unaugmented CNN on test.
 - **The selected model's name changes, and its selection paragraph needs rewriting.**
-  The two rules the chapter and its analyses use no longer agree. Both candidates score
-  65.91% on test, so the reported accuracy does not depend on the choice. But the
-  paragraph's example, 7927's 5.18 pp drop from cross-validation to test, no longer
-  exists. The new rank-1 setting drops 0.97 pp.
+  The chapter's tie-break now keeps the rank-1 setting, 7928. The paragraph's example,
+  7927's 5.18 pp drop from cross-validation to test, no longer exists. The new rank-1
+  setting drops 0.97 pp. So the claim that a lower-ranked model can beat the top one on
+  unseen data has no example on the new grid.
 - **The best ensemble now edges past the raters.** 69.48% against 68.92%, with 22 tied
   CNNs instead of 16. Against the selected single model its gain is 3.57 pp, with a 95%
-  CI of −0.97 to +7.80 pp that still includes zero. The chapter can keep "matches rater
+  CI of −0.97 to +8.12 pp that still includes zero. The chapter can keep "matches rater
   agreement". It should not say "exceeds", since 0.56 pp is a fifth of one test SE.
 
 **Therefore:** the Results paragraphs on geometric augmentation, the cGAN grid, the
@@ -486,10 +497,9 @@ models cross-validated on the train split alone becomes untrue.
 
 ### Caveats
 
-- This branch ranks the selected model on `avg_vaf_orig` (CV only). Chapter 3 describes a
-  tie-break on the ensemble split. On the new grid the two pick different models with
-  identical test accuracy. Choosing the tie-break would change `analyses/12` and `13` to
-  model 7928 and leave every accuracy in §8 unchanged.
+- The selected model uses the ensemble split to choose between two settings. That split
+  is never used for training and is separate from test, so test stays untouched. The
+  CV-only rule would pick 6843 instead, with the same test accuracy.
 - The test split has 308 crops, so one SE is 2.72 pp. Every old-to-new change in test
   accuracy here is smaller than that.
 - AutoCDAScorer ships the old geometric CNNs and PCA objects. `analyses/package_export`

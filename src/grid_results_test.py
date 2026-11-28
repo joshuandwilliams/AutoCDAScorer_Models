@@ -1,9 +1,12 @@
+import pytest
 import numpy as np
 import pandas as pd
 
 from grid_results import (
     deduplicate,
     load_grid,
+    chapter_model_id,
+    ensemble_accuracy,
     selected_model_id,
     setting_key,
     standard_error,
@@ -123,3 +126,35 @@ class TestSelectedModelId:
             tmp_path / "random_search_results.csv", index=False
         )
         assert selected_model_id(str(tmp_path)) == 3
+
+
+class TestChapterModelId:
+    @staticmethod
+    def _grid(tmp_path):
+        pd.DataFrame(
+            {"model_id": [1, 2, 3], "num_filters": [8, 16, 32], "avg_vaf": [0.70, 0.69, 0.60]}
+        ).to_csv(
+            tmp_path / "random_search_results.csv", index=False
+        )
+
+    def test_top_two_broken_on_the_ensemble_split(self, tmp_path):
+        self._grid(tmp_path)
+        assert chapter_model_id(tmp_path, {1: 0.60, 2: 0.65, 3: 0.99}) == 2
+
+    def test_equal_ensemble_accuracy_goes_to_lowest_id(self, tmp_path):
+        self._grid(tmp_path)
+        assert chapter_model_id(tmp_path, {1: 0.6, 2: 0.6}) == 1
+
+    def test_missing_prediction_is_an_error(self, tmp_path):
+        self._grid(tmp_path)
+        with pytest.raises(KeyError, match=r"\[2\]"):
+            chapter_model_id(tmp_path, {1: 0.6})
+
+
+def test_ensemble_accuracy_reads_a_cache(tmp_path):
+    e = np.zeros((2, 3, 7))
+    e[0, :, 1] = 1  # model 10 always predicts 1
+    e[1, :, 2] = 1  # model 20 always predicts 2
+    np.savez(tmp_path / "c.npz", geo_e=e, geo_ids=np.array([10, 20]), ye=np.array([1, 1, 2]))
+    acc = ensemble_accuracy(tmp_path / "c.npz")
+    assert acc == pytest.approx({10: 2 / 3, 20: 1 / 3})

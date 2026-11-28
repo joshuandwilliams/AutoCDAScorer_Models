@@ -545,12 +545,13 @@ f2.savefig(THESIS_PLOTS / "ensemble_confusion_vs_human.png", dpi=450, bbox_inche
 plt.show()
 
 # Per-score recall against the chapter's selected model. That model is resolved from the
-# grid rather than hard-coded, by the rule every analysis shares: rank 1 on avg_vaf_orig
-# (grid_results.selected_model_id). An earlier version ranked on avg_vaf here, which
-# picked a different model from the one analyses/10, 12 and 14 call the chapter's.
-from grid_results import selected_model_id  # noqa: E402
+# grid rather than hard-coded, by the rule every analysis shares: the better of the top two
+# settings by avg_vaf on the ensemble split (grid_results.chapter_model_id). An earlier
+# version took rank 1 on avg_vaf alone, which picked a different model from the one
+# analyses/10, 12 and 14 call the chapter's.
+from grid_results import chapter_model_id, ensemble_accuracy  # noqa: E402
 _gk = "CNN (Geometric Augmentation)"
-SELECTED = selected_model_id(ROOT / GRIDS[_gk][0])
+SELECTED = chapter_model_id(ROOT / GRIDS[_gk][0], ensemble_accuracy("pred_cache/probs.npz"))
 best_single = FAM[_gk][1][int(np.where(FAM_IDS[_gk] == SELECTED)[0][0])].argmax(1)
 rec = lambda q: np.array([np.mean(q[yt == k] == k) for k in range(7)])
 print("per-score recall, score 0 to 6")

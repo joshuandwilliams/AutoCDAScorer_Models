@@ -26,7 +26,7 @@ from matplotlib.transforms import offset_copy
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "src"))
-from grid_results import deduplicate, load_grid, selected_model_id  # noqa: E402
+from grid_results import chapter_model_id, deduplicate, ensemble_accuracy, load_grid  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "thesis_plots"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -69,7 +69,9 @@ def grid(rel, rank="avg_vaf"):
 
 
 _GEO = "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"
-_sel = load_grid(ROOT / _GEO).set_index("model_id").loc[selected_model_id(ROOT / _GEO)]
+_chap = chapter_model_id(ROOT / _GEO, ensemble_accuracy(
+    ROOT / "analyses/14_ensembling/pred_cache/probs.npz"))
+_sel = load_grid(ROOT / _GEO).set_index("model_id").loc[_chap]
 SELECTED = dict(exact=float(_sel.test_acc), near=float(_sel.test_nearmiss))
 
 ROWS = [
@@ -83,10 +85,10 @@ ROWS = [
         grid("models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"),
     ),
     ("CNN, cGAN aug", grid("models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal", "avg_vaf_orig")),
-    # The chapter's selected best single model: rank 1 of the geometric-aug grid on
-    # avg_vaf_orig (grid_results.selected_model_id). The geometric-aug row above is the
-    # grid's top configuration on avg_vaf, a different model, so this needs its own row. No
-    # error bar: it is one fixed model rather than a configuration drawn from a grid.
+    # The chapter's selected best single model (grid_results.chapter_model_id): the better
+    # of the geometric-aug grid's top two settings by avg_vaf, judged on the ensemble split.
+    # It can be the same model as the row above, but this row has no error bar: it is one
+    # fixed model rather than a configuration drawn from a grid.
     ("Best single model:\nCNN, geometric aug", SELECTED),
     # analyses/14_ensembling/ensembling_results.qmd §4.3, the "CNN (Geometric Augmentation)
     # + Ordinal Regression" row. No error bar: one fixed rule over a fixed member set.

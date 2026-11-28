@@ -710,11 +710,11 @@ pool_acc_e = (POOL_E.argmax(2) == ye[None, :]).mean(1)
 
 # (a) the luckiest member on the selection split: what picking one model on held-out data gives.
 b_ens = int(np.argmax(pool_acc_e))
-# (b) the model this chapter selects: rank 1 of models/07 on validation accuracy over
-#     ORIGINAL crops (grid_results.selected_model_id). That rule uses cross-validation
-#     only, so it is the single model a reader would actually be handed.
-from grid_results import selected_model_id  # noqa: E402
-CHAP_ID = selected_model_id(GRID["geo"])
+# (b) the model this chapter selects: the better of models/07's top two settings by
+#     avg_vaf, judged on the ensemble split (grid_results.chapter_model_id). It is the
+#     single model a reader would actually be handed.
+from grid_results import chapter_model_id, ensemble_accuracy  # noqa: E402
+CHAP_ID = chapter_model_id(GRID["geo"], ensemble_accuracy("pred_cache/probs.npz"))
 b_chap = int(np.where((pool_ids == CHAP_ID) & (fam_of == "CNN (geom. aug)"))[0][0])
 BASE = (POOL_E.argmax(2)[b_chap], POOL_T.argmax(2)[b_chap])
 print(f"(a) best on the ensemble split: {fam_of[b_ens]} {pool_ids[b_ens]}, "
@@ -821,13 +821,13 @@ print(f"rule with the best test accuracy: '{win['rule']}' at {win['test exact']:
   69.01% to 71.43%. That range of 2.42 pp is close to the standard error of 2.24 pp, so
   choosing k is choosing noise. The chosen committee of k = 4 drops 5.19 pp on test, the
   largest drop of any rule. Across all 13 rules the mean change from ensemble to test is a
-  *gain* of 0.50 pp. Adding members in order of ensemble-split rank does not help either.
+  *gain* of 0.48 pp. Adding members in order of ensemble-split rank does not help either.
   That curve goes from 69.01% to 68.13% at five members and 67.69% at 25.
 - **A learned combiner cannot use the differences between scores (§7).** The differences
   are real. On score 2, the ordinal regression reaches 0.569 against the CNNs' 0.452. On
   score 5 it reaches 0.662 against 0.521. But 455 rows need strong regularisation
   (C = 0.01). At C = 10, the gap between training and CV is 8.8 pp. The stack gains
-  0.97 pp on test over the chapter's model, with a CI of −3.57 to +5.19 (p = 0.72).
+  0.97 pp on test over the chapter's model, with a CI of −3.57 to +5.52 (p = 0.71).
   Shuffled labels give 0.156, against a chance rate of 0.143, so nothing leaks.
 - **Declining uncertain crops is the one thing a committee can do that a single model
   cannot (§8).** On test, accuracy rises from 45.8% on the 24 crops where under half the
@@ -837,8 +837,8 @@ print(f"rule with the best test accuracy: '{win['rule']}' at {win['test exact']:
   69.68%, above the human raters' 68.92%. Declining half gives 75.32%.
 - **No rule beats a good single model, and every rule beats a badly chosen one (§9).**
   Every paired-bootstrap interval against the chapter's model includes zero, and the
-  smallest p is 0.36. The best single model on the ensemble split is 7928, at 69.01%, not
-  the chapter's model, 6843, at 68.79%. Both score 65.91% on test. Single models from this
+  smallest p is 0.37. The best single model on the ensemble split is the chapter's model
+  itself, 7928, at 69.01% there and 65.91% on test. Single models from this
   pool range from 56.82% to 66.88% on test, while every fixed rule lands between 64.94% and
   68.51%. Combining removes the risk of picking the wrong model. It does not raise the
   ceiling.
