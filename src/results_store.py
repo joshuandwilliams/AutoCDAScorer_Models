@@ -129,11 +129,14 @@ class JobCounter:
     until the counter reaches ``total``. This gives dynamic load balancing -- fast
     tasks claim more, slow ones fewer -- with no fixed slices to get unlucky with. The
     counter file persists, so a re-submitted job simply resumes where it left off.
+
+    ``name`` lets a second pass over a subset of the grid keep its own counter, so it
+    starts from 0 without touching the exhausted ``next.txt`` of the main pass.
     """
 
-    def __init__(self, root: str, total: int):
+    def __init__(self, root: str, total: int, name: str = "next.txt"):
         self.total = total
-        self.counter_file = os.path.join(root, "next.txt")
+        self.counter_file = os.path.join(root, name)
         self.lock_dir = os.path.join(root, ".counter_lock")
 
     def claim(self):

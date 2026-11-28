@@ -177,6 +177,18 @@ def test_two_grid_workers_cover_grid_exactly_once(tiny_data, tmp_path, monkeypat
     assert sorted(combined["model_id"]) == ["0", "1", "2"]  # each config done exactly once
 
 
+def test_run_grid_indices_trains_only_those(tiny_data, tmp_path, monkeypatch):
+    monkeypatch.setattr(plt, "show", lambda: None)
+    images, labels = tiny_data
+    (tmp_path / "next.txt").write_text("3")  # main pass already exhausted
+    search = RandomSearch(CNNModelBuilder(), _three_config_space(), k=2, run_id="1001")
+    df = search.run_grid(images, labels, global_dir=str(tmp_path), top_n=1, indices=[2, 0])
+
+    assert sorted(df["model_id"]) == ["0", "2"]  # grid indices, not positions in the list
+    assert int(open(tmp_path / "next_rerun.txt").read()) == 2
+    assert int(open(tmp_path / "next.txt").read()) == 3  # main counter untouched
+
+
 def test_sampler_returns_only_valid_configs():
     space = {
         "num_filters": [8],

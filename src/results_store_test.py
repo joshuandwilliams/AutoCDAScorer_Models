@@ -65,6 +65,12 @@ class TestJobCounter:
         assert [a.claim(), b.claim(), a.claim(), b.claim(), a.claim()] == [0, 1, 2, 3, None]
 
 
+    def test_named_counter_is_independent(self, tmp_path):
+        JobCounter(str(tmp_path), 5).claim()
+        assert JobCounter(str(tmp_path), 5, "next_rerun.txt").claim() == 0
+        assert (tmp_path / "next.txt").read_text() == "1"
+
+
 class TestAppendRowsToCsv:
     def test_merges_and_sorts(self, tmp_path):
         append_rows_to_csv(str(tmp_path), pd.DataFrame([{"model_id": "1-0", "avg_vaf": 0.3}]))

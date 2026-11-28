@@ -183,6 +183,9 @@ def main():
     p.add_argument("-x", "--max_configs", type=int, default=40,
                    help="exit cleanly after this many configs; 0 = unlimited")
     p.add_argument("-r", "--max_rss_mb", type=int, default=24000)
+    p.add_argument("--indices", type=str, default=None,
+                   help="file of whitespace-separated grid indices; train only those "
+                        "(the configs that tasks killed at the time limit never trained)")
     args = p.parse_args()
 
     pool = np.load(args.pool, allow_pickle=True)
@@ -226,9 +229,13 @@ def main():
     common = dict(train_images=X, train_labels=y, test_images=test_images,
                   test_labels=test_labels, global_dir=".", top_n=args.top_n)
     if args.mode == "grid":
+        indices = None
+        if args.indices:
+            indices = [int(i) for i in open(args.indices).read().split()]
+            print(f"Rerun: {len(indices)} grid indices from {args.indices}")
         search.run_grid(max_configs=args.max_configs or None,
                         max_rss_mb=args.max_rss_mb or None,
-                        groups=groups, is_aug=is_aug, **common)
+                        groups=groups, is_aug=is_aug, indices=indices, **common)
     else:
         search.run(n_models=args.n_models, **common)
 

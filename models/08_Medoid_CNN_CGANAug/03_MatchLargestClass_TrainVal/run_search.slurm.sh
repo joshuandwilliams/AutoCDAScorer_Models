@@ -13,7 +13,8 @@
 # The 01_MatchLargestClass run with its training crops drawn from the train and
 # validation splits pooled together, as models/03, 04 and 05 cross-validate over.
 # 01_MatchLargestClass drew from the train split alone (see RERUN.md). Everything else is
-# the same: run_search.py is a byte-identical copy, and the settings below are 01's.
+# the same: run_search.py is 01's plus an --indices flag for rerun_missing.slurm.sh, and the
+# settings below are 01's.
 #
 # Crops topped up with cGAN SAMPLES, from
 #   data/datasets/medoid_64_cgan_trainval/medoid_64_cgan.npz

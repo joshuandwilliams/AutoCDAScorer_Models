@@ -499,6 +499,7 @@ class RandomSearch:
         soft_targets: np.ndarray | None = None,
         groups: np.ndarray | None = None,
         is_aug: np.ndarray | None = None,
+        indices: list[int] | None = None,
     ) -> pd.DataFrame:
         """Full grid search by self-scheduling.
 
@@ -522,6 +523,11 @@ class RandomSearch:
         results with no error anywhere. Exiting cleanly instead runs ``_merge_part`` and
         loses nothing, and a queued array task resumes from the counter.
 
+        ``indices`` restricts the pass to those grid indices, drawn through their own
+        counter (``next_rerun.txt``). It retrains the configs a killed task claimed but
+        never trained. Each keeps its grid index as ``model_id``, so its row slots in
+        alongside the main pass's.
+
         ``max_rss_mb`` is the backstop for ``max_configs`` being mis-sized: the task also
         stops once its own resident set reaches that ceiling. Set it below the job's
         ``--mem`` so the task ends on its own terms rather than being killed.
@@ -530,7 +536,9 @@ class RandomSearch:
         class_labels = sorted(np.unique(train_labels).tolist())
 
         configs = self.all_valid_configs(train_images.shape[1:])
-        counter = JobCounter(global_dir, len(configs))
+        order = list(range(len(configs))) if indices is None else list(indices)
+        name = "next.txt" if indices is None else "next_rerun.txt"
+        counter = JobCounter(global_dir, len(order), name)
         parts_dir, part_csv = self._part_path(global_dir)
         store = TopNStore(global_dir, top_n)
         print(
@@ -539,9 +547,10 @@ class RandomSearch:
 
         rows, header_written = [], False
         while True:
-            i = counter.claim()
-            if i is None:
+            j = counter.claim()
+            if j is None:
                 break
+            i = order[j]
             params = configs[i]
             print(f"\n=== Config {i}/{len(configs)} (task {self.run_id}) ===\n{params}")
             row = self._train_one(
