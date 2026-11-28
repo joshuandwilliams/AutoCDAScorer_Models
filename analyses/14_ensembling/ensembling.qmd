@@ -41,7 +41,7 @@ and is cited. "Conjecture" means the section measures it before testing it.
 |:--|:--|:--|:--|
 | 2 | Vote over the 17 tied CNNs | At least one of 100 CNNs is right on 93% of test crops against 68% for the best one | Known (`analyses/10` §3.5) |
 | 3 | Mix model families | A CNN, a transformer and a 12-feature regression may fail on different crops | Conjecture, measured in §3.1 |
-| 4 | Mix training data, keep the architecture | The augmented CNNs were trained on a different set of crops | Known (`models/07` builds from `medoid_64_aug`) |
+| 4 | Mix training data, keep the architecture | The augmented CNNs were trained on a different set of crops | Known (`models/07` builds from `medoid_64_aug_trainval`) |
 | 5 | Average the score instead of voting on it | Scores are ordered, and near-miss is 0.966-0.985, so nearly every error is off by one | Known (grid `avg_val_nearmiss`) |
 | 6 | Pick members that disagree | Top-100 CNNs give the same score on 77.9% of crops, so members are near-duplicates | Known (`analyses/10` §3.5) |
 | 7 | Learn who to trust at each score | Families may be good at different scores | Conjecture, measured in §7.1 |
@@ -107,7 +107,7 @@ for tag in ("cnn", "vit", "geo"):
 GRID = {
     "cnn": ROOT / "models/03_Medoid_CNN_RandomSearch/01_Categorical_Loss",
     "vit": ROOT / "models/04_Medoid_ViT_RandomSearch/01_Categorical_Loss",
-    "geo": ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass",
+    "geo": ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal",
 }
 
 def grid_table(tag):
@@ -147,10 +147,11 @@ print(f"  the {int((~off).sum())} that agree:    {np.median(gv[~off].min(1)):.2e
 ```{python}
 # 1.4
 # models/03 and models/04 train on medoid_64 train+val, so `ensemble` is unseen by
-# construction. models/07 trains from a separately built augmented pool, so that one has
-# to be checked. The pool records the source crop of every copy, so this is a set
+# construction. models/07 trains from a separately built augmented pool, drawn from the
+# full train and val partitions before medoid_64's class downsampling, so that one has to
+# be checked. The pool records the source crop of every copy, so this is a set
 # intersection.
-pool = np.load(ROOT / "data/datasets/medoid_64_aug/medoid_64_aug.npz", allow_pickle=True)
+pool = np.load(ROOT / "data/datasets/medoid_64_aug_trainval/medoid_64_aug.npz", allow_pickle=True)
 src_names = {str(f).replace(".tif", "") for f in pool["source_names"]}
 split_csv = pd.read_csv(ROOT / "data/datasets/medoid_64/medoid_64.csv")
 split_csv["image_id"] = split_csv["filename"].str.replace(r"\.tif$", "", regex=True)
@@ -163,7 +164,7 @@ for sp in ("train", "val", "ensemble", "test"):
     print(f"  sources drawn from medoid_64 {sp:9s}: {n:5d} of {len(by_split[sp])}")
 outside = len(src_names - set().union(*by_split))
 print(f"  sources not in medoid_64 at all: {outside} "
-      "(crops the medoid_64 class undersampling discarded, all from the train partition)")
+      "(crops the medoid_64 class undersampling discarded from the train and val partitions)")
 assert not (src_names & by_split["ensemble"]) and not (src_names & by_split["test"]), \
     "LEAKAGE: an ensemble or test crop is a source in the augmented pool"
 print("OK: no ensemble or test crop, and no augmented copy of one, is in the pool.")
@@ -180,13 +181,14 @@ print("OK: no ensemble or test crop, and no augmented copy of one, is in the poo
 # `ensemble` or `test`.
 #
 # Every grid is ranked on avg_vaf, including models/07. The augmented pool is topped up to
-# 1,627 crops per class, so avg_vaf there is measured on the same class balance as the
+# 2,033 crops per class, so avg_vaf there is measured on the same class balance as the
 # 308-crop test split, while avg_vaf_orig is measured on the originals alone and those are
-# 42.6% score 0 against the test split's 14.3%. Over the whole geometric grid avg_vaf
-# correlates 0.838 with test accuracy against avg_vaf_orig's 0.808, and stays ahead in the
-# top 2,000, 1,000 and 500. The cGAN grid is the exception and keeps avg_vaf_orig: only
-# 10.9% of its pool is real, so its avg_vaf is largely accuracy on generated crops, which
-# section 10 of analyses/06 shows does not transfer.
+# 42.6% score 0 against the test split's 14.3%. Over the 6,720 distinct settings of the
+# geometric grid, avg_vaf correlates 0.854 with test accuracy against avg_vaf_orig's
+# 0.829, and stays ahead within each metric's own top 2,000, 1,000 and 500. The cGAN grid
+# is the exception and keeps avg_vaf_orig: only 13.6% of its pool is real, so its avg_vaf
+# is largely accuracy on generated crops, which section 10 of analyses/06 shows does not
+# transfer.
 SE_CV = lambda p, n=2289: float(np.sqrt(p * (1 - p) / n))
 RANK_ON = {"cnn": "avg_vaf", "vit": "avg_vaf", "geo": "avg_vaf"}
 NICE = {"cnn": "CNN", "vit": "ViT", "geo": "CNN (geom. aug)"}
@@ -410,16 +412,17 @@ plt.show()
 
 ```{python}
 # 3.3
-# Averaging all 84 members directly lets the 51 ViTs win on numbers, which is an accident
-# of how many configs happened to tie. family_mean() averages inside each family first,
+# Averaging all members directly lets the ViTs win on numbers, which is an accident of how
+# many configs happened to tie. family_mean() averages inside each family first,
 # then across the four, so each family carries the same weight.
 R2 = {}
 Qs_e, Qs_t = [FAM[n]["e"] for n in names], [FAM[n]["t"] for n in names]
 R2["Family-balanced mean softmax (4 families)"] = (
     mean_prob(family_mean(Qs_e)), mean_prob(family_mean(Qs_t)))
 allE, allT = np.concatenate(Qs_e), np.concatenate(Qs_t)
-R2["Flat mean softmax (all 84 members)"] = (mean_prob(allE), mean_prob(allT))
-R2["Plurality vote (all 84 members)"] = (plurality(allE.argmax(2)), plurality(allT.argmax(2)))
+N_ALL = allE.shape[0]
+R2[f"Flat mean softmax (all {N_ALL} members)"] = (mean_prob(allE), mean_prob(allT))
+R2[f"Plurality vote (all {N_ALL} members)"] = (plurality(allE.argmax(2)), plurality(allT.argmax(2)))
 for k, (pe, pt) in R2.items():
     print(f"{k:44s} ensemble {exact(pe, ye):.4f}   test {exact(pt, yt):.4f}")
 ```
@@ -482,7 +485,7 @@ print(f"                 expected exact {exact(x_e, ye):.4f}  MAE {mae(x_e, ye):
 # throughout. np.rint rounds halves to even.
 R4 = {}
 FB_e, FB_t = family_mean(Qs_e), family_mean(Qs_t)
-R4["Plurality vote (all 84 members)"] = (plurality(allE.argmax(2)), plurality(allT.argmax(2)))
+R4[f"Plurality vote (all {N_ALL} members)"] = (plurality(allE.argmax(2)), plurality(allT.argmax(2)))
 R4["Family-balanced mean softmax (4 families)"] = (mean_prob(FB_e), mean_prob(FB_t))
 R4["Family-balanced mean softmax, expected score rounded"] = (expected_score(FB_e), expected_score(FB_t))
 for k, (pe, pt) in R4.items():
@@ -707,10 +710,12 @@ pool_acc_e = (POOL_E.argmax(2) == ye[None, :]).mean(1)
 
 # (a) the luckiest member on the selection split: what picking one model on held-out data gives.
 b_ens = int(np.argmax(pool_acc_e))
-# (b) the model this chapter selects, 6848 of models/07, ranked 1 of 8,640 on validation
-#     accuracy over ORIGINAL crops. That rule uses cross-validation only, so it is the
-#     single model a reader would actually be handed.
-b_chap = int(np.where((pool_ids == 6848) & (fam_of == "CNN (geom. aug)"))[0][0])
+# (b) the model this chapter selects: rank 1 of models/07 on validation accuracy over
+#     ORIGINAL crops (grid_results.selected_model_id). That rule uses cross-validation
+#     only, so it is the single model a reader would actually be handed.
+from grid_results import selected_model_id  # noqa: E402
+CHAP_ID = selected_model_id(GRID["geo"])
+b_chap = int(np.where((pool_ids == CHAP_ID) & (fam_of == "CNN (geom. aug)"))[0][0])
 BASE = (POOL_E.argmax(2)[b_chap], POOL_T.argmax(2)[b_chap])
 print(f"(a) best on the ensemble split: {fam_of[b_ens]} {pool_ids[b_ens]}, "
       f"ensemble {pool_acc_e[b_ens]:.4f}, test {exact(POOL_T.argmax(2)[b_ens], yt):.4f}")
@@ -719,7 +724,7 @@ print(f"(b) the chapter's selected model: {fam_of[b_chap]} {pool_ids[b_chap]}, "
 print(f"(c) mean over all {len(pool_ids)} members: "
       f"ensemble {pool_acc_e.mean():.4f}, test {(POOL_T.argmax(2) == yt[None, :]).mean(1).mean():.4f}")
 
-CAND = {"Single model: chapter's selection (6848)": BASE,
+CAND = {f"Single model: chapter's selection ({CHAP_ID})": BASE,
         "Single model: best on ensemble split": (POOL_E.argmax(2)[b_ens], POOL_T.argmax(2)[b_ens])}
 CAND.update(R1); CAND.update(R2); CAND.update(R3); CAND.update(R4); CAND.update(R5); CAND.update(R6)
 
@@ -795,55 +800,56 @@ print(f"rule with the best test accuracy: '{win['rule']}' at {win['test exact']:
   64.94% on test, against 64.61% for the best single member.
 - **Different kinds of model do fail differently, but it is not worth much (§3).** The four
   lowest joint-error ratios are all between kinds of model, with CNN and ViT lowest at
-  1.753. The highest is within the augmented CNNs, at 2.227. Mixing all four kinds with
-  equal weight gives 67.21% on test. That is 4.16 pp above the mean single member (63.05%),
-  and within one standard error of the chapter's single model (66.88%).
+  1.753. The highest is within the augmented CNNs, at 2.228. Mixing all four kinds with
+  equal weight gives 67.21% on test. That is 3.98 pp above the mean single member (63.23%),
+  and within one standard error of the chapter's single model (65.91%).
 - **A different architecture decorrelates models more than different training data does
-  (§4).** CNN against augmented CNN is 1.929, and CNN against ViT is 1.753. The same
+  (§4).** CNN against augmented CNN is 1.913, and CNN against ViT is 1.753. The same
   architecture on different crops stays more alike than a different architecture on the
-  same crops. The accuracies agree. CNN with augmented CNN is the worst pair, at 65.91%,
+  same crops. The accuracies agree. CNN with augmented CNN is the worst pair, at 65.26%,
   below CNN with ViT at 67.53% and CNN with ordinal regression at 68.51%.
-- **Averaging the score beats voting on it where the two differ (§5).** The two rules
-  differ on 51 of 455 ensemble crops. On those, the expected score is right 56.86% of the
-  time, against 41.18% for the vote, with mean error 0.431 against 0.608. Over the whole
-  ensemble split it scores 65.93%, level with the argmax of the same mean and above the
-  vote's 64.18%. On test it reaches 68.51% exact and mean error 0.331. That ties for the
-  best exact accuracy with CNN plus ordinal regression, and for the lowest mean error with
-  the logistic stack. Its near-miss accuracy, 98.38%, is *not* the best. The chapter's
+- **Averaging the score does not beat voting on it where the two differ (§5).** The two
+  rules differ on 44 of 455 ensemble crops. On those, both are right 47.73% of the time.
+  The expected score has the lower mean error there, 0.523 against 0.568. Over the whole
+  ensemble split it scores 65.49%, level with the vote and below the 66.37% of the argmax
+  of the same mean. On test it reaches 67.86% exact and mean error 0.334. That is the
+  second-best exact accuracy, behind CNN plus ordinal regression at 68.51%, and the lowest
+  mean error of any rule. Its near-miss accuracy, 98.70%, is *not* the best. The chapter's
   single model reaches 99.03%.
 - **Picking members that disagree does not work (§6).** Greedy selection's first pick is
-  the best single member, at 68.13% on the ensemble split. Over 25 steps the curve spans
-  68.13% to 70.99%. That range of 2.86 pp is close to the standard error of 2.24 pp, so
-  choosing k is choosing noise. The chosen committee of k = 17 drops 3.46 pp on test, the
+  the best single member, at 69.01% on the ensemble split. Over 25 steps the curve spans
+  69.01% to 71.43%. That range of 2.42 pp is close to the standard error of 2.24 pp, so
+  choosing k is choosing noise. The chosen committee of k = 4 drops 5.19 pp on test, the
   largest drop of any rule. Across all 13 rules the mean change from ensemble to test is a
-  *gain* of 1.39 pp. Adding members in order of ensemble-split rank does not help either.
-  That curve goes from 68.13% to 67.47% at five members and 67.91% at 25.
+  *gain* of 0.50 pp. Adding members in order of ensemble-split rank does not help either.
+  That curve goes from 69.01% to 68.13% at five members and 67.69% at 25.
 - **A learned combiner cannot use the differences between scores (§7).** The differences
   are real. On score 2, the ordinal regression reaches 0.569 against the CNNs' 0.452. On
   score 5 it reaches 0.662 against 0.521. But 455 rows need strong regularisation
-  (C = 0.01). At C = 10, the gap between training and CV is 9.0 pp. The stack gains
-  1.30 pp on test over the chapter's model, with a CI of −2.60 to +5.19 (p = 0.57).
-  Shuffled labels give 0.154, against a chance rate of 0.143, so nothing leaks.
+  (C = 0.01). At C = 10, the gap between training and CV is 8.8 pp. The stack gains
+  0.97 pp on test over the chapter's model, with a CI of −3.57 to +5.19 (p = 0.72).
+  Shuffled labels give 0.156, against a chance rate of 0.143, so nothing leaks.
 - **Declining uncertain crops is the one thing a committee can do that a single model
-  cannot (§8).** On test, accuracy rises from 50.0% on the 18 crops where under half the
-  members agree, to 78.3% on the 129 where over 90% agree. Thresholds set on the ensemble
-  split carry over. The cut that gives 75.2% at 64.6% coverage there gives 74.4% at 64.6%
+  cannot (§8).** On test, accuracy rises from 45.8% on the 24 crops where under half the
+  members agree, to 78.9% on the 128 where over 90% agree. Thresholds set on the ensemble
+  split carry over. The cut that gives 75.3% at 65.9% coverage there gives 74.4% at 67.2%
   on test. Declining the 10% with least agreement lifts the committee from 67.21% to
-  68.95%, level with the human raters' 68.92%. Declining half gives 76.62%.
+  69.68%, above the human raters' 68.92%. Declining half gives 75.32%.
 - **No rule beats a good single model, and every rule beats a badly chosen one (§9).**
   Every paired-bootstrap interval against the chapter's model includes zero, and the
-  smallest p is 0.42. The best single model on the ensemble split is the chapter's model
-  itself, 6848. Single models from this pool range from 56.82% to 67.53% on test, while
-  every fixed rule lands between 64.94% and 68.51%. Combining removes the risk of picking
-  the wrong model. It does not raise the ceiling.
+  smallest p is 0.36. The best single model on the ensemble split is 7928, at 69.01%, not
+  the chapter's model, 6843, at 68.79%. Both score 65.91% on test. Single models from this
+  pool range from 56.82% to 66.88% on test, while every fixed rule lands between 64.94% and
+  68.51%. Combining removes the risk of picking the wrong model. It does not raise the
+  ceiling.
 
 ### Recommendation
 
 Two things are worth taking into the chapter, for different reasons:
 
 1. **The mean softmax, balanced across kinds of model and decided by expected score (§5).**
-   It ties for the highest exact accuracy on test and for the lowest mean error. It did not
-   win on the ensemble split, where it scored 65.93%. The ordered labels justify it, not
+   It has the lowest mean error on test and the second-highest exact accuracy. It did not
+   win on the ensemble split, where it scored 65.49%. The ordered labels justify it, not
    its score. Report it as level with the best single model, not above it.
 2. **The declining curve (§8).** This is the only result where a committee does something a
    single model cannot.
@@ -856,13 +862,11 @@ Everything else here is a negative result with a reason, and fits in one paragra
   of each other cannot be told apart.
 - 13 rules were scored on 455 selection crops, so the best of them is optimistic by design.
   §9.4 measures that rather than ignoring it.
-- The augmented grid contributes all 16 of its tied settings. `TopNStore`
+- The augmented grid contributes all 22 of its tied settings. `TopNStore`
   (`src/results_store.py`) saves weights for the top 100 runs by `avg_vaf`. The tie uses
-  the same measure, so a tied setting always has saved weights. Earlier runs of this
-  analysis saw only 15, because only 17 of the grid's 100 saved models had been copied from
-  the cluster.
+  the same measure, so a tied setting always has saved weights.
 - The cGAN-augmented grid is left out, because cGAN augmentation did not help. Its CNN
-  scores 54.87% on test in `analyses/10` §4b. The soft-label grid now has its 100 saved
+  scores 53.57% on test in `analyses/10` §4b. The soft-label grid now has its 100 saved
   models on disk, and its 10-member tie is fully covered. So it could be added as a fifth
   kind of model. It is left out because no paragraph needs it yet.
 - The labels are the recorded median human scores. `analyses/10` §4 shows they are wrong on

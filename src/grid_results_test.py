@@ -1,7 +1,14 @@
 import numpy as np
 import pandas as pd
 
-from grid_results import deduplicate, load_grid, setting_key, standard_error, tie_band
+from grid_results import (
+    deduplicate,
+    load_grid,
+    selected_model_id,
+    setting_key,
+    standard_error,
+    tie_band,
+)
 
 
 def grid(rows):
@@ -101,3 +108,18 @@ class TestLoadGrid:
             tmp_path / "random_search_results.csv", index=False
         )
         assert len(load_grid(tmp_path)) == 1
+
+
+class TestSelectedModelId:
+    def test_rank_one_on_original_crop_accuracy(self, tmp_path):
+        pd.DataFrame(
+            {"model_id": [0, 1, 2], "avg_vaf": [0.9, 0.5, 0.6], "avg_vaf_orig": [0.6, 0.7, np.nan]}
+        ).to_csv(tmp_path / "random_search_results.csv", index=False)
+        assert selected_model_id(tmp_path) == 1
+        assert selected_model_id(tmp_path, "avg_vaf") == 0
+
+    def test_ties_go_to_the_lowest_model_id(self, tmp_path):
+        pd.DataFrame({"model_id": [5, 3], "avg_vaf_orig": [0.7, 0.7]}).to_csv(
+            tmp_path / "random_search_results.csv", index=False
+        )
+        assert selected_model_id(str(tmp_path)) == 3

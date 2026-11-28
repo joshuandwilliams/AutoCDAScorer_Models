@@ -1,0 +1,496 @@
+---
+title: "Augmented grids rerun on train+val"
+format:
+  html:
+    code-fold: true
+    toc: true
+jupyter: autocdascorer-analyses
+---
+
+Date: 28/11/2026
+
+## GOHREP
+
+**Goal:**
+
+Measure how the chapter's results change when the two augmented grids are rerun on pools
+built from the train and validation splits. The submitted thesis used pools built from the
+train split alone. Every number below is computed twice, once for each version, from the
+same code.
+
+**Hypothesis:**
+
+The best cross-validation accuracy of the augmented grids will fall slightly, and test
+accuracy will barely move. The old pools held 3,818 real crops against 4,772 now, and the
+455 validation crops were never used. More real crops per fold should make
+cross-validation a little harder to overfit. The test split is unchanged, and `analyses/08`
+showed that test accuracy among tied settings is mostly noise at this sample size.
+
+**Rationale:**
+
+`models/03`, `04` and `05` cross-validate over train+val pooled. The augmented runs
+`models/07` and `models/08` cross-validated over the train partition alone. So the
+augmented and unaugmented grids differed by more than the augmented copies (`RERUN.md`).
+The old augmented pools held 1,984 extra real crops that medoid_64's class downsampling
+had discarded, and lacked the 455 validation crops. The 2.95 pp gain the thesis attributes
+to geometric augmentation therefore also contained a change of training data. The rerun
+makes the augmented and unaugmented grids differ only by the augmented copies.
+
+**Experimental plan:**
+
+1. Check the new pools for leakage of ensemble or test crops, and compare their size.
+2. Compare the two geometric grids, then the two cGAN grids, on the measures the chapter
+   reports.
+3. Re-derive the chapter's selected single model under each version, by every rule the
+   chapter or its analyses use.
+4. Recompute the best cross-family ensemble and its comparison with the raters.
+5. Recompute the SHAP overlap of the selected model.
+6. List every Chapter 3 sentence whose number changes.
+
+**Validation:** the "old" column of every table must reproduce the number printed in the
+submitted chapter. Where it does, the "new" column is the same computation on the new
+grid. Section 8 checks this sentence by sentence. Every old value there matches the
+chapter.
+
+---
+
+## 1. Setup
+
+```{python}
+# 1.1
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+plt.rcParams.update({"figure.dpi": 120})
+ROOT = Path.cwd().parents[1]
+sys.path.append(str(ROOT / "src"))
+from grid_results import deduplicate, load_grid, selected_model_id, standard_error, tie_band  # noqa: E402
+import base_dataset  # noqa: E402
+
+GRIDS = {
+    ("geo", "old"): ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass",
+    ("geo", "new"): ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal",
+    ("cgan", "old"): ROOT / "models/08_Medoid_CNN_CGANAug/01_MatchLargestClass",
+    ("cgan", "new"): ROOT / "models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal",
+}
+POOLS = {
+    ("geo", "old"): ROOT / "data/datasets/medoid_64_aug/medoid_64_aug.npz",
+    ("geo", "new"): ROOT / "data/datasets/medoid_64_aug_trainval/medoid_64_aug.npz",
+    ("cgan", "old"): ROOT / "data/datasets/medoid_64_cgan/medoid_64_cgan.npz",
+    ("cgan", "new"): ROOT / "data/datasets/medoid_64_cgan_trainval/medoid_64_cgan.npz",
+}
+CNN_DIR = ROOT / "models/03_Medoid_CNN_RandomSearch/01_Categorical_Loss"
+RAW = {k: load_grid(v) for k, v in GRIDS.items()}
+SET = {k: deduplicate(v) for k, v in RAW.items()}
+CNN = deduplicate(load_grid(CNN_DIR))
+for k, v in RAW.items():
+    print(f"{k[0]:4s} {k[1]}: {len(v)} runs, {len(SET[k])} distinct settings")
+```
+
+Every grid trains `reg = None` once per `reg_strength`, so 1,920 of its 8,640 runs repeat a
+setting. `grid_results.deduplicate` keeps each setting's best run. All counts below are
+of distinct settings. The new grids also record three macro-averaged accuracies. They are
+metrics, not hyperparameters, so they must not split a setting. The 6,720 above confirms
+they do not.
+
+**Metrics.** `avg_vaf` is the cross-validation accuracy over every crop of the five
+validation folds, real and augmented. `avg_vaf_orig` is the same over the real crops
+only. `test_acc` is accuracy on the 308 test crops, recorded by the grid search when the
+setting was trained. One standard error (SE) of an accuracy p on n crops is
+√(p(1−p)/n). The tie band is every setting within 1 SE of the grid's best, with n = 2,289
+as in every other analysis.
+
+### 1.2 Predictions on the ensemble and test splits
+
+The selection rule and the ensemble both need each saved model's softmax on the
+`ensemble` and `test` splits. The new grids are scored by `analyses/14_ensembling/build_cache.py`.
+The old grids are scored here, from the same saved weights, and cached.
+
+```{python}
+# 1.2
+CACHE = Path("pred_cache"); CACHE.mkdir(exist_ok=True)
+ds = base_dataset.load_dataset(str(ROOT / "data/datasets/medoid_64/medoid_64.npy"))
+ye = np.asarray(ds["ensemble_labels"]).astype(int)
+yt = np.asarray(ds["test_labels"]).astype(int)
+files_t = [Path(str(f)).name.replace(".tif", "") for f in np.asarray(ds["test_filepaths"]).tolist()]
+files_e = [Path(str(f)).name.replace(".tif", "") for f in np.asarray(ds["ensemble_filepaths"]).tolist()]
+
+def scored(fam, ver):
+    """Softmax of every saved model in a grid, on both held-out splits, cached by folder names."""
+    dirs = sorted(p for p in (GRIDS[fam, ver] / "results").iterdir() if (p / "model.keras").exists())
+    fp = "|".join(d.name for d in dirs)
+    f = CACHE / f"probs_{fam}_{ver}.npz"
+    if f.exists() and str(np.load(f, allow_pickle=True)["fingerprint"]) == fp:
+        z = np.load(f, allow_pickle=True)
+        return z["e"], z["t"], z["ids"]
+    import tensorflow as tf
+    Xe = np.asarray(ds["ensemble_images"], dtype="float32")
+    Xt = np.asarray(ds["test_images"], dtype="float32")
+    Pe, Pt, ids = [], [], []
+    for d in dirs:
+        m = tf.keras.models.load_model(d / "model.keras", compile=False)
+        Pe.append(m.predict(Xe, verbose=0)); Pt.append(m.predict(Xt, verbose=0))
+        ids.append(int(d.name.split("_")[-1])); tf.keras.backend.clear_session()
+    np.savez_compressed(f, fingerprint=fp, e=np.array(Pe), t=np.array(Pt), ids=np.array(ids))
+    return np.array(Pe), np.array(Pt), np.array(ids)
+
+PRED = {k: scored(*k) for k in GRIDS}
+for k, (pe, pt, ids) in PRED.items():
+    rec = RAW[k].set_index("model_id").reindex(ids)["test_acc"].to_numpy(float)
+    here = (pt.argmax(2) == yt[None]).mean(1)
+    print(f"{k[0]:4s} {k[1]}: {len(ids)} saved models, max |recomputed - recorded test_acc| "
+          f"= {np.abs(here - rec).max():.5f}")
+```
+
+The recomputed test accuracy of every saved model must equal the `test_acc` the grid
+search recorded. A difference of 0 confirms the predictions are the right models on the
+right crops.
+
+---
+
+## 2. The pools
+
+```{python}
+# 2.1
+split = pd.read_csv(ROOT / "data/datasets/medoid_64/medoid_64.csv")
+split["image_id"] = split.filename.str.replace(r"\.tif$", "", regex=True)
+by_split = split.groupby("split").image_id.apply(set)
+rows = []
+for k, p in POOLS.items():
+    z = np.load(p, allow_pickle=True)
+    y, aug = z["labels"].astype(int), z["is_aug"].astype(bool)
+    real = np.bincount(y[~aug], minlength=7)
+    src = {str(s).replace(".tif", "") for s in z["source_names"]}
+    rows.append({"pool": f"{k[0]} {k[1]}", "real crops": int(real.sum()),
+                 "largest class": int(real.max()), "matched pool (7 x largest)": int(7 * real.max()),
+                 "real share of matched pool": real.sum() / (7 * real.max()),
+                 "from val": len(src & by_split["val"]), "from ensemble": len(src & by_split["ensemble"]),
+                 "from test": len(src & by_split["test"])})
+POOLTAB = pd.DataFrame(rows).set_index("pool")
+assert (POOLTAB[["from ensemble", "from test"]] == 0).all().all(), "LEAKAGE into a pool"
+POOLTAB.round(3)
+```
+
+Neither new pool holds an ensemble or test crop, or a copy of one. Both now hold all 455
+validation crops. The real crops rise from 3,818 to 4,772 in both. The search tops every
+class up to the size of the largest, so each fold set grows from 11,389 to 14,231 crops.
+
+---
+
+## 3. The geometric grid
+
+```{python}
+# 3.1
+SE = lambda p: standard_error(p)
+def summary(fam, ver, rank="avg_vaf"):
+    g = deduplicate(RAW[fam, ver], rank)
+    b = g.loc[g[rank].idxmax()]
+    t = tie_band(g, rank)
+    return {"best id": int(b.model_id), f"best {rank}": b[rank], "best test": b.test_acc,
+            "tied": len(t), "tied test min": t.test_acc.min(), "tied test max": t.test_acc.max(),
+            "tied test mean": t.test_acc.mean()}
+
+cnn_best = CNN.avg_vaf.max()
+cnn_tied_mean = tie_band(CNN).test_acc.mean()
+GEO = pd.DataFrame({v: summary("geo", v) for v in ("old", "new")})
+GEO.loc["gain in best CV over unaugmented (pp)"] = 100 * (GEO.loc["best avg_vaf"] - cnn_best)
+GEO.loc["gain in tied mean test over unaugmented (pp)"] = 100 * (GEO.loc["tied test mean"] - cnn_tied_mean)
+print(f"unaugmented CNN: best avg_vaf {cnn_best:.4f}, tied mean test {cnn_tied_mean:.4f}")
+GEO.round(4)
+```
+
+```{python}
+#| fig-cap: "Cross-validation accuracy against test accuracy for every distinct setting of the two geometric grids. Coloured points are the tie band. The dashed line is the unaugmented CNN's best cross-validation accuracy."
+# 3.2
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), sharey=True)
+for ax, ver in zip(axes, ("old", "new")):
+    g = SET["geo", ver]; t = tie_band(g)
+    ax.scatter(100 * g.avg_vaf, 100 * g.test_acc, s=3, color="0.8", rasterized=True)
+    ax.scatter(100 * t.avg_vaf, 100 * t.test_acc, s=14, color="#55A868")
+    ax.axvline(100 * cnn_best, color="grey", ls="--", lw=1)
+    ax.set_title({"old": "Train-only pool (thesis)", "new": "Train+val pool"}[ver], fontsize=9)
+    ax.set_xlabel("Cross-validation accuracy, avg_vaf (%)")
+    ax.set_xlim(50, 69); ax.spines[["top", "right"]].set_visible(False)
+axes[0].set_ylabel("Test accuracy (%)")
+fig.tight_layout(); plt.show()
+```
+
+The best cross-validation accuracy falls from 67.52% to 66.88%. The gain over the
+unaugmented CNN shrinks from 2.95 pp to 2.31 pp. About a fifth of the reported gain came
+from the change of training data, not from augmentation. The tie band widens from 16 to 22
+settings, because the top of the grid is flatter. The tied settings' mean test accuracy
+rises slightly, from 64.59% to 64.92%. So the gain on test over the unaugmented tie grows
+from 2.18 pp to 2.51 pp. Both shifts are well inside one test-split SE of 2.72 pp.
+
+```{python}
+# 3.3
+# How well does each ranking metric predict test accuracy over the whole grid?
+corr = pd.DataFrame({v: {m: SET["geo", v][m].corr(SET["geo", v].test_acc)
+                         for m in ["avg_vaf", "avg_vaf_orig", "avg_vaf_orig_macro"]
+                         if m in SET["geo", v]} for v in ("old", "new")})
+corr.round(3)
+```
+
+Both ranking metrics track test accuracy a little better on the new grid. `avg_vaf` stays
+ahead of `avg_vaf_orig`, so ranking the geometric grid on `avg_vaf` remains the right
+choice. The new macro-averaged real-crop accuracy correlates as well as `avg_vaf`.
+
+---
+
+## 4. The cGAN grid
+
+```{python}
+# 4.1
+CG = pd.DataFrame({v: summary("cgan", v) for v in ("old", "new")})
+for v in ("old", "new"):
+    b = RAW["cgan", v].set_index("model_id").loc[CG.loc["best id", v]]
+    CG.loc["best: CV on generated", v] = b.avg_vaf_aug
+    CG.loc["best: CV on real", v] = b.avg_vaf_orig
+    CG.loc["best: generated minus real (pp)", v] = 100 * (b.avg_vaf_aug - b.avg_vaf_orig)
+    o = summary("cgan", v, "avg_vaf_orig")
+    CG.loc["best on real-crop CV: id", v] = o["best id"]
+    CG.loc["best on real-crop CV: avg_vaf_orig", v] = o["best avg_vaf_orig"]
+    CG.loc["best on real-crop CV: test", v] = o["best test"]
+CG.round(4)
+```
+
+The cGAN grid's conclusion does not change. Its best setting still scores about 99% on
+generated validation crops and about 70% on real ones. Its test accuracy, 53.57%, is
+below the best setting of every unaugmented grid. Ranked on real crops only, its best setting reaches
+60.39% on test, still below the unaugmented CNN's 61.69%. The tie band grows from 59 to
+132 settings. That is because the top of the grid is flat, not because the grid improved.
+
+---
+
+## 5. The selected single model
+
+The chapter needs one representative model, for SHAP and for the model summary. Its
+analyses and its text describe two rules:
+
+- **CV only.** Rank 1 of the geometric grid on `avg_vaf_orig`. `analyses/12`, `14` and
+  `10` use this, through `grid_results.selected_model_id`.
+- **Tie broken on the ensemble split.** The two settings with the best `avg_vaf` are
+  within noise of each other, so the one with the better ensemble-split accuracy is
+  chosen. Chapter 3's selection paragraph describes this.
+
+```{python}
+# 5.1
+def ens_acc(fam, ver, mid):
+    pe, pt, ids = PRED[fam, ver]
+    i = int(np.where(ids == mid)[0][0])
+    return (pe[i].argmax(1) == ye).mean(), (pt[i].argmax(1) == yt).mean()
+
+rows = []
+for v in ("old", "new"):
+    g = SET["geo", v].set_index("model_id")
+    top2 = g.avg_vaf.nlargest(2).index.tolist()
+    acc = {m: ens_acc("geo", v, m) for m in top2}
+    tb = min(top2, key=lambda m: (-acc[m][0], m))
+    cv_only = selected_model_id(GRIDS["geo", v])
+    for rule, m in [("CV only: rank 1 on avg_vaf_orig", cv_only),
+                    ("top 2 on avg_vaf, tie broken on ensemble", tb)] + \
+                   [(f"avg_vaf rank {r + 1}", top2[r]) for r in range(2)]:
+        e, t = ens_acc("geo", v, m)
+        rows.append({"version": v, "rule": rule, "model": m, "avg_vaf": g.loc[m, "avg_vaf"],
+                     "avg_vaf_orig": g.loc[m, "avg_vaf_orig"], "ensemble": e, "test": t,
+                     "test near-miss": g.loc[m, "test_nearmiss"]})
+SEL = pd.DataFrame(rows)
+SEL.round(4)
+```
+
+On the old grid both rules choose 6848, which scores 66.88% on test. That reproduces the
+chapter. On the new grid they disagree. The CV-only rule picks 6843, and the tie-break
+picks 7928. Both score 65.91% on test, with the same 99.03% near-miss. The choice changes
+the model named in the text and the SHAP maps, not the reported accuracy. This branch uses
+6843 throughout, because that rule uses no held-out data.
+
+The chapter's argument for the tie-break was that 7927, the old rank-1 setting, lost
+5.18 pp from cross-validation to test. The new rank-1 setting, 7928, loses 0.97 pp. That
+example no longer supports the paragraph.
+
+---
+
+## 6. The best ensemble and the raters
+
+The chapter's best ensemble averages the softmax of the geometric grid's tied settings,
+then averages that with the ordinal regression's class probabilities.
+
+```{python}
+# 6.1
+import soft_labels  # noqa: E402
+_, rater = soft_labels.build_soft_targets(ROOT / "data/datasets/medoid_64/medoid_64.csv",
+                                          ROOT / "data/combined_cda_data_median.csv")
+rater["image_id"] = rater.filename.str.replace(r"\.tif$", "", regex=True)
+R3 = rater.set_index("image_id").reindex(files_t)[["Score1", "Score2", "Score3"]].to_numpy(float)
+n_dist = np.array([len(set(r[~np.isnan(r)])) for r in R3])
+all_agree = (n_dist == 1) & (~np.isnan(R3)).all(1)
+all_differ = n_dist == 3
+
+nd = pd.read_csv(ROOT / "analyses/03_feature_classifiers/model_cache/nondl_heldout_predictions.csv")
+PC = [f"p{k}" for k in range(7)]
+ord_e = nd[nd.split == "ensemble"].set_index("image_id").reindex(files_e)[PC].to_numpy(float)
+ord_t = nd[nd.split == "test"].set_index("image_id").reindex(files_t)[PC].to_numpy(float)
+HUMAN_EXACT, HUMAN_NEAR = 0.6892, 0.9280
+RNG = np.random.default_rng(0).integers(0, len(yt), (10000, len(yt)))
+
+rows = {}
+for v in ("old", "new"):
+    pe, pt, ids = PRED["geo", v]
+    tied = set(tie_band(SET["geo", v]).model_id.astype(int))
+    k = [i for i, m in enumerate(ids) if m in tied]
+    pred_e = np.stack([pe[k].mean(0), ord_e]).mean(0).argmax(1)
+    pred_t = np.stack([pt[k].mean(0), ord_t]).mean(0).argmax(1)
+    err = pred_t != yt
+    sel = SEL[(SEL.version == v) & SEL.rule.str.startswith("CV only")].model.iloc[0]
+    _, ptt, _ = PRED["geo", v]
+    single = ptt[int(np.where(ids == sel)[0][0])].argmax(1)
+    d = ((pred_t == yt).astype(float)[RNG].mean(1) - (single == yt).astype(float)[RNG].mean(1))
+    rows[v] = {"tied members": len(k), "ensemble exact": (pred_e == ye).mean(),
+               "test exact": (~err).mean(), "test near-miss": (np.abs(pred_t - yt) <= 1).mean(),
+               "exact minus raters (pp)": 100 * ((~err).mean() - HUMAN_EXACT),
+               "near-miss minus raters (pp)": 100 * ((np.abs(pred_t - yt) <= 1).mean() - HUMAN_NEAR),
+               "vs selected model (pp)": 100 * ((pred_t == yt).mean() - (single == yt).mean()),
+               "  95% CI lo": 100 * np.quantile(d, .025), "  95% CI hi": 100 * np.quantile(d, .975),
+               "errors to an adjacent score": (np.abs(pred_t - yt)[err] == 1).mean(),
+               "largest error": int(np.abs(pred_t - yt).max()),
+               f"exact where 3 raters agree (n={all_agree.sum()})": (pred_t[all_agree] == yt[all_agree]).mean(),
+               f"exact where 3 raters differ (n={all_differ.sum()})": (pred_t[all_differ] == yt[all_differ]).mean()}
+ENS = pd.DataFrame(rows)
+ENS.round(4)
+```
+
+The ensemble improves slightly, from 68.83% to 69.48% on test. It now sits 0.56 pp above
+rater agreement rather than 0.09 pp below it. Both are well inside one test SE, so the
+chapter's claim that it *matches* rater agreement holds either way. Near-miss accuracy
+falls from 98.38% to 98.05%, still 5.25 pp above the raters. Its error pattern against
+the raters is the same. It is worse where all three raters agree and much better where
+all three differ.
+
+---
+
+## 7. SHAP overlap of the selected model
+
+```{python}
+# 7.1
+ATTR = ROOT / "analyses/12_cnn_attention_vs_lesion/attr_cache"
+rows = {}
+for v in ("old", "new"):
+    m = SEL[(SEL.version == v) & SEL.rule.str.startswith("CV only")].model.iloc[0]
+    d = pd.read_csv(ATTR / f"overlap_metrics_{m}.csv")
+    ratio = (d.shap_ebpg / d.lesion_fraction) / ((1 - d.shap_ebpg) / (1 - d.lesion_fraction))
+    rows[f"{v} ({m})"] = {"images": len(d), "median inside/outside SHAP per pixel": ratio.median(),
+                          "median SHAP IoU": d.shap_iou.median(),
+                          "median SHAP IoU, correct": d[d.correct].shap_iou.median(),
+                          "median SHAP IoU, wrong": d[~d.correct].shap_iou.median()}
+pd.DataFrame(rows).round(3)
+```
+
+The inside/outside ratio is the mean SHAP attribution per pixel inside the Otsu mask over
+the mean outside it. The IoU compares the mask with the same number of top-SHAP pixels.
+The centred-circle reference of 0.762 depends on the masks only, so it does not change.
+
+The new model concentrates slightly more inside the lesion, 6.52 times against 5.85, and
+traces its shape slightly less, 0.546 against 0.569. Both chapter claims survive. The
+attribution sits on the lesion, and it covers only part of it, well below the circle's
+0.762. The IoU is now the same on correctly and wrongly scored images, which strengthens
+the chapter's point that errors do not come from looking in the wrong place.
+
+---
+
+## 8. Chapter 3 sentences whose numbers change
+
+Each row is a number printed in the submitted chapter. "Old" is recomputed from the
+train-only grids by the cells above and must match the chapter. "New" is the same cell on
+the train+val grids.
+
+```{python}
+# 8.1
+g, c, e = GEO, CG, ENS
+sel_old = SEL[(SEL.version == "old") & SEL.rule.str.startswith("CV only")].iloc[0]
+sel_new = SEL[(SEL.version == "new") & SEL.rule.str.startswith("CV only")].iloc[0]
+tb_new = SEL[(SEL.version == "new") & SEL.rule.str.startswith("top 2")].iloc[0]
+P = POOLTAB
+shap = pd.DataFrame(rows)
+pct = lambda x: f"{100 * x:.2f}%"
+TAB = [
+    ("Methods", "augmented models cross-validated on", "the train split", "the train and validation splits"),
+    ("Results: geometric", "real CDA images in the augmented pool", f"{P.loc['geo old', 'real crops']:,}", f"{P.loc['geo new', 'real crops']:,}"),
+    ("Results: geometric", "augmented split size", f"{P.loc['geo old', 'matched pool (7 x largest)']:,}", f"{P.loc['geo new', 'matched pool (7 x largest)']:,}"),
+    ("Results: geometric", "best cross-validation accuracy", pct(g.loc['best avg_vaf', 'old']), pct(g.loc['best avg_vaf', 'new'])),
+    ("Results: geometric", "test accuracy of that configuration", pct(g.loc['best test', 'old']), pct(g.loc['best test', 'new'])),
+    ("Results: geometric", "configurations tied within 1 SE", f"{g.loc['tied', 'old']:.0f}", f"{g.loc['tied', 'new']:.0f}"),
+    ("Results: geometric", "tied test range", f"{pct(g.loc['tied test min', 'old'])} to {pct(g.loc['tied test max', 'old'])}", f"{pct(g.loc['tied test min', 'new'])} to {pct(g.loc['tied test max', 'new'])}"),
+    ("Results: geometric", "tied mean test accuracy", pct(g.loc['tied test mean', 'old']), pct(g.loc['tied test mean', 'new'])),
+    ("Results: geometric", "gain in best CV over unaugmented", f"{g.iloc[-2]['old']:.2f} pp", f"{g.iloc[-2]['new']:.2f} pp"),
+    ("Results: geometric", "gain in tied mean test over unaugmented", f"{g.iloc[-1]['old']:.2f} pp", f"{g.iloc[-1]['new']:.2f} pp"),
+    ("Results: geometric", "augmented split as a multiple of 2,289", f"{P.loc['geo old', 'matched pool (7 x largest)'] / 2289:.2f}x", f"{P.loc['geo new', 'matched pool (7 x largest)'] / 2289:.2f}x"),
+    ("Results: cGAN", "best cross-validation accuracy", pct(c.loc['best avg_vaf', 'old']), pct(c.loc['best avg_vaf', 'new'])),
+    ("Results: cGAN", "others tied with it", f"{c.loc['tied', 'old'] - 1:.0f}", f"{c.loc['tied', 'new'] - 1:.0f}"),
+    ("Results: cGAN", "its test accuracy", pct(c.loc['best test', 'old']), pct(c.loc['best test', 'new'])),
+    ("Results: cGAN", "its CV on generated / real", f"{pct(c.loc['best: CV on generated', 'old'])} / {pct(c.loc['best: CV on real', 'old'])}", f"{pct(c.loc['best: CV on generated', 'new'])} / {pct(c.loc['best: CV on real', 'new'])}"),
+    ("Results: cGAN", "best on real-crop CV: CV / test", f"{pct(c.loc['best on real-crop CV: avg_vaf_orig', 'old'])} / {pct(c.loc['best on real-crop CV: test', 'old'])}", f"{pct(c.loc['best on real-crop CV: avg_vaf_orig', 'new'])} / {pct(c.loc['best on real-crop CV: test', 'new'])}"),
+    ("Discussion: cGAN", "CV gap, generated minus real", f"{c.loc['best: generated minus real (pp)', 'old']:.2f} pp", f"{c.loc['best: generated minus real (pp)', 'new']:.2f} pp"),
+    ("Results: selection", "selected model", f"{sel_old.model:.0f}", f"{sel_new.model:.0f} (CV only) or {tb_new.model:.0f} (tie-break)"),
+    ("Results: selection", "its ensemble / test accuracy", f"{pct(sel_old.ensemble)} / {pct(sel_old.test)}", f"{pct(sel_new.ensemble)} / {pct(sel_new.test)}"),
+    ("Results: SHAP", "median inside/outside attribution", f"{shap.iloc[1, 0]:.2f}x", f"{shap.iloc[1, 1]:.2f}x"),
+    ("Results: SHAP", "median SHAP IoU (circle 0.762)", f"{shap.iloc[2, 0]:.3f}", f"{shap.iloc[2, 1]:.3f}"),
+    ("Results: ensembling", "best cross-family ensemble, ensemble split", pct(e.loc['ensemble exact', 'old']), pct(e.loc['ensemble exact', 'new'])),
+    ("Results: ensembling", "best cross-family ensemble, test", pct(e.loc['test exact', 'old']), pct(e.loc['test exact', 'new'])),
+    ("Results: ensembling", "its test near-miss", pct(e.loc['test near-miss', 'old']), pct(e.loc['test near-miss', 'new'])),
+    ("Results: ensembling", "exact against raters", f"{e.loc['exact minus raters (pp)', 'old']:+.2f} pp", f"{e.loc['exact minus raters (pp)', 'new']:+.2f} pp"),
+    ("Results: ensembling", "near-miss against raters", f"{e.loc['near-miss minus raters (pp)', 'old']:+.2f} pp", f"{e.loc['near-miss minus raters (pp)', 'new']:+.2f} pp"),
+    ("Results: ensembling", "exact where 3 raters agree", pct(e.iloc[-2]['old']), pct(e.iloc[-2]['new'])),
+    ("Results: ensembling", "exact where 3 raters differ", pct(e.iloc[-1]['old']), pct(e.iloc[-1]['new'])),
+    ("Results: summary", "tied geometric CNNs in the best ensemble", f"{e.loc['tied members', 'old']:.0f}", f"{e.loc['tied members', 'new']:.0f}"),
+    ("Discussion", "ensemble errors to an adjacent score", pct(e.loc['errors to an adjacent score', 'old']), pct(e.loc['errors to an adjacent score', 'new'])),
+    ("Discussion", "rank-1 configuration's CV-to-test drop", f"{100 * (SEL.query('version == \"old\"').iloc[2].avg_vaf - SEL.query('version == \"old\"').iloc[2].test):.2f} pp (7927)", f"{100 * (SEL.query('version == \"new\"').iloc[2].avg_vaf - SEL.query('version == \"new\"').iloc[2].test):.2f} pp ({SEL.query('version == \"new\"').iloc[2].model:.0f})"),
+]
+pd.DataFrame(TAB, columns=["section", "quantity", "old (thesis)", "new"])
+```
+
+---
+
+## 9. Interpretation and Discussion
+
+- **The augmentation gain was partly a data gain.** The thesis compared augmented grids
+  trained on the train split with unaugmented grids trained on train+val. Rerun on the
+  same real crops as the unaugmented grids, the geometric grid's best cross-validation
+  accuracy is 66.88%, 2.31 pp above the unaugmented CNN rather than 2.95 pp. So about
+  0.64 pp of the reported gain came from the different training data. Geometric
+  augmentation still gives the highest cross-validation accuracy of any grid.
+- **Test accuracy barely moves.** The tied geometric settings average 64.92% on test
+  against 64.59% before, and the selected model scores 65.91% against 66.88%. Both
+  changes are under half a test SE. The chapter's qualitative claims about geometric
+  augmentation survive: it helps, and it does not reach rater agreement.
+- **The cGAN conclusion is unchanged.** Its best setting still learns the generated
+  crops, at 98.88% against 70.34% on real ones, and scores 53.57% on test. No ranking puts
+  it above the unaugmented CNN on test.
+- **The selected model's name changes, and its selection paragraph needs rewriting.**
+  The two rules the chapter and its analyses use no longer agree. Both candidates score
+  65.91% on test, so the reported accuracy does not depend on the choice. But the
+  paragraph's example, 7927's 5.18 pp drop from cross-validation to test, no longer
+  exists. The new rank-1 setting drops 0.97 pp.
+- **The best ensemble now edges past the raters.** 69.48% against 68.92%, with 22 tied
+  CNNs instead of 16. Against the selected single model its gain is 3.57 pp, with a 95%
+  CI of −0.97 to +7.80 pp that still includes zero. The chapter can keep "matches rater
+  agreement". It should not say "exceeds", since 0.56 pp is a fifth of one test SE.
+
+**Therefore:** the Results paragraphs on geometric augmentation, the cGAN grid, the
+selected model, SHAP and ensembling all need their numbers replaced from §8. Only the
+selection paragraph needs its argument rewritten. The Methods sentence that the augmented
+models cross-validated on the train split alone becomes untrue.
+
+### Caveats
+
+- This branch ranks the selected model on `avg_vaf_orig` (CV only). Chapter 3 describes a
+  tie-break on the ensemble split. On the new grid the two pick different models with
+  identical test accuracy. Choosing the tie-break would change `analyses/12` and `13` to
+  model 7928 and leave every accuracy in §8 unchanged.
+- The test split has 308 crops, so one SE is 2.72 pp. Every old-to-new change in test
+  accuracy here is smaller than that.
+- AutoCDAScorer ships the old geometric CNNs and PCA objects. `analyses/package_export`
+  was not rerun, so the package still serves the train-only models.

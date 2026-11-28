@@ -15,6 +15,8 @@ The ViT grid needs none of this: it is built as two sub-grids so ``reg = None``
 pairs with one strength only, and ``deduplicate`` is a no-op on it.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -103,3 +105,15 @@ def tie_band(grid: pd.DataFrame, metric: str = "avg_vaf", n: int = CV_CROPS) -> 
     """
     best = grid[metric].max()
     return grid[grid[metric] >= best - standard_error(best, n)]
+
+
+def selected_model_id(root, metric: str = "avg_vaf_orig") -> int:
+    """The chapter's selected single model: rank 1 of the geometric-augmentation grid on
+    cross-validated accuracy over the ORIGINAL crops.
+
+    The rule reads cross-validation only, so neither held-out split is used to choose.
+    Resolving the id here, rather than writing it into each analysis, keeps every analysis
+    on the same model when the grid is re-run.
+    """
+    grid = load_grid(Path(root)).dropna(subset=[metric])
+    return int(grid.sort_values([metric, "model_id"], ascending=[False, True]).iloc[0].model_id)

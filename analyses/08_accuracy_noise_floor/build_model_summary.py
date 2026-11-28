@@ -26,7 +26,7 @@ from matplotlib.transforms import offset_copy
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "src"))
-from grid_results import deduplicate  # noqa: E402
+from grid_results import deduplicate, load_grid, selected_model_id  # noqa: E402
 
 OUT = Path(__file__).resolve().parent / "thesis_plots"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -39,9 +39,9 @@ def grid(rel, rank="avg_vaf"):
     """Best configuration by `rank`, with the spread over the configurations tied with it.
 
     models/07 is ranked on avg_vaf like every unaugmented grid: its pool is topped up to
-    1,627 crops per class, so avg_vaf carries the same class balance as the 308-crop test
+    2,033 crops per class, so avg_vaf carries the same class balance as the 308-crop test
     split, while avg_vaf_orig is measured on the originals alone and those are 42.6% score
-    0. models/08 keeps avg_vaf_orig, because only 10.9% of the cGAN pool is real and its
+    0. models/08 keeps avg_vaf_orig, because only 13.6% of the cGAN pool is real and its
     avg_vaf is therefore largely accuracy on generated crops.
     """
     base = ROOT / rel
@@ -68,6 +68,10 @@ def grid(rel, rank="avg_vaf"):
     )
 
 
+_GEO = "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"
+_sel = load_grid(ROOT / _GEO).set_index("model_id").loc[selected_model_id(ROOT / _GEO)]
+SELECTED = dict(exact=float(_sel.test_acc), near=float(_sel.test_nearmiss))
+
 ROWS = [
     ("Human raters", dict(exact=HUMAN_EXACT, near=HUMAN_NEAR)),
     ("Ordinal regression", dict(exact=0.6331, near=0.9643)),
@@ -76,17 +80,17 @@ ROWS = [
     ("ViT", grid("models/04_Medoid_ViT_RandomSearch/01_Categorical_Loss")),
     (
         "CNN, geometric aug",
-        grid("models/07_Medoid_CNN_GeomAug/01_MatchLargestClass"),
+        grid("models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"),
     ),
-    ("CNN, cGAN aug", grid("models/08_Medoid_CNN_CGANAug/01_MatchLargestClass", "avg_vaf_orig")),
-    # The chapter's selected best single model. The geometric-aug row above is that grid's
-    # top configuration on avg_vaf (7927); the chapter breaks that tie on the held-out
-    # ensemble split and selects 6848 instead, so it needs its own row. No error bar: it is
-    # one fixed model rather than a configuration drawn from a grid.
-    ("Best single model:\nCNN, geometric aug", dict(exact=0.6688, near=0.9903)),
-    # analyses/14_ensembling, sections 3 and 4. No error bar: each is one fixed rule over a
-    # fixed member set, not a configuration drawn from a grid.
-    ("Ensemble: geometric aug\n+ ordinal regression", dict(exact=0.6883, near=0.9838)),
+    ("CNN, cGAN aug", grid("models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal", "avg_vaf_orig")),
+    # The chapter's selected best single model: rank 1 of the geometric-aug grid on
+    # avg_vaf_orig (grid_results.selected_model_id). The geometric-aug row above is the
+    # grid's top configuration on avg_vaf, a different model, so this needs its own row. No
+    # error bar: it is one fixed model rather than a configuration drawn from a grid.
+    ("Best single model:\nCNN, geometric aug", SELECTED),
+    # analyses/14_ensembling/ensembling_results.qmd §4.3, the "CNN (Geometric Augmentation)
+    # + Ordinal Regression" row. No error bar: one fixed rule over a fixed member set.
+    ("Ensemble: geometric aug\n+ ordinal regression", dict(exact=0.6948, near=0.9805)),
 ]
 
 # Sorted by exact accuracy, with the human reference forced to the top row so it reads as

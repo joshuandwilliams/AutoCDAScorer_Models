@@ -32,7 +32,7 @@ GRIDS = {
     "CNN": ("models/03_Medoid_CNN_RandomSearch/01_Categorical_Loss", "cnn", "avg_vaf"),
     "ViT": ("models/04_Medoid_ViT_RandomSearch/01_Categorical_Loss", "vit", "avg_vaf"),
     "CNN\n(geom. aug)": (
-        "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass",
+        "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal",
         "geo",
         "avg_vaf_orig",
     ),

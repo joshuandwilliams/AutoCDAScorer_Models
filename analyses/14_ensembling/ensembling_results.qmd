@@ -293,21 +293,21 @@ for k, (_, pt) in list(RULES.items())[1:]:
 #   ViT                 different architecture, same crops
 #   CNN (Geometric Augmentation)     same architecture, different crops (models/07 trains from the
 #                       augmented pool, and its tie is ranked on avg_vaf like every other
-#                       grid: the pool is topped up to 1,627 per class, so avg_vaf carries
+#                       grid: the pool is topped up to 2,033 per class, so avg_vaf carries
 #                       the test split's class balance, while avg_vaf_orig is 42.6% score 0)
 #   Ordinal Regression  neither: 12 hand-built features, one polr fit (analyses/03)
 GRIDS = {"ViT": ("models/04_Medoid_ViT_RandomSearch/01_Categorical_Loss", "vit", "avg_vaf"),
-         "CNN (Geometric Augmentation)": ("models/07_Medoid_CNN_GeomAug/01_MatchLargestClass", "geo",
+         "CNN (Geometric Augmentation)": ("models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal", "geo",
                                           "avg_vaf"),
          }
-# The cGAN-augmented grid is deliberately absent. Ranked the way every other family is, on
-# accuracy over the original crops, its best configuration reaches 61.04% on test against
-# 61.69% for the plain CNN trained on the smaller unaugmented set, so the augmentation does
-# not earn a place among the families being combined. It could not be included on equal
-# terms in any case: its 10 configurations tied on avg_vaf_orig rank 1,129th to 4,111th on
-# plain avg_vaf, and TopNStore keeps only the top 100 by avg_vaf, so none of them was
-# written to disk. The only cGAN weights that exist are the 100 selected on a validation
-# fold dominated by generated crops, which average 51.30% on test alone. Including that set
+# The cGAN-augmented grid is deliberately absent. Ranked on accuracy over the original
+# crops, its best configuration reaches 60.39% on test against 61.69% for the plain CNN
+# trained on the unaugmented set, so the augmentation does not earn a place among the
+# families being combined. It could not be included on equal terms in any case: its 10
+# distinct settings tied on avg_vaf_orig rank 1,739th to 3,166th on plain avg_vaf, and
+# TopNStore keeps only the top 100 by avg_vaf, so none of them was written to disk. The
+# only cGAN weights that exist are the 100 selected on a validation fold dominated by
+# generated crops, which average 51.23% on test alone. Including that set
 # put a cell 13 pp below everything else on the heatmap and compressed the range the other
 # families occupy. Its predictions remain in pred_cache/probs.npz under the "cgan" key.
 FAM = {"CNN": (Qe, Qt)}
@@ -545,14 +545,12 @@ f2.savefig(THESIS_PLOTS / "ensemble_confusion_vs_human.png", dpi=450, bbox_inche
 plt.show()
 
 # Per-score recall against the chapter's selected model. That model is resolved from the
-# grid rather than hard-coded, so it follows the ranking metric: rank 1 on avg_vaf, the
-# measure every grid is ranked on.
+# grid rather than hard-coded, by the rule every analysis shares: rank 1 on avg_vaf_orig
+# (grid_results.selected_model_id). An earlier version ranked on avg_vaf here, which
+# picked a different model from the one analyses/10, 12 and 14 call the chapter's.
+from grid_results import selected_model_id  # noqa: E402
 _gk = "CNN (Geometric Augmentation)"
-_geo_grid = pd.concat(
-    [pd.read_csv(ROOT / GRIDS[_gk][0] / "random_search_results.csv")]
-    + [pd.read_csv(q) for q in (ROOT / GRIDS[_gk][0] / "parts").glob("*.csv")],
-    ignore_index=True).drop_duplicates("model_id")
-SELECTED = int(deduplicate(_geo_grid).sort_values("avg_vaf", ascending=False).iloc[0].model_id)
+SELECTED = selected_model_id(ROOT / GRIDS[_gk][0])
 best_single = FAM[_gk][1][int(np.where(FAM_IDS[_gk] == SELECTED)[0][0])].argmax(1)
 rec = lambda q: np.array([np.mean(q[yt == k] == k) for k in range(7)])
 print("per-score recall, score 0 to 6")
@@ -646,18 +644,30 @@ gp.sort(key=lambda r: r[1])
 from scipy.stats import spearmanr
 rho = spearmanr([q for _, q, _ in gp], [v for _, _, v in gp]).statistic
 best_pair = max(gp, key=lambda r: r[2])
+_qrank = [n for n, _, _ in gp].index(best_pair[0])
+_ord = ["lowest", "second-lowest", "third-lowest"][_qrank] if _qrank < 3 else f"rank {_qrank + 1}"
+_tail = (", so the lowest Q also picks the winner" if _qrank == 0
+         else ", so Q orders the pairs without picking the winner outright")
 print(f"- **Less-related errors go with a better ensemble, loosely.** Over the {len(gp)} "
       f"pairs the rank correlation between Yule's Q and test accuracy is {rho:+.2f}. The "
       f"lowest-Q pair, {gp[0][0]} at {gp[0][1]:.3f}, reaches {100 * gp[0][2]:.2f}%, and the "
       f"highest, {gp[-1][0]} at {gp[-1][1]:.3f}, only {100 * gp[-1][2]:.2f}%. The strongest "
-      f"on test is {best_pair[0]} at {100 * best_pair[2]:.2f}%, second-lowest on Q at "
-      f"{best_pair[1]:.3f}, so Q orders the pairs without picking the winner outright.\n")
+      f"on test is {best_pair[0]} at {100 * best_pair[2]:.2f}%, {_ord} on Q at "
+      f"{best_pair[1]:.3f}{_tail}.\n")
 best2 = best_pair[0]
 d_, lo_, hi_, p_ = paired(RULES[best2][1], base)
-print(f"- **It is still not separable on 308 crops.** {best2} is {100 * d_:+.2f} pp against the "
-      f"best single model, 95% CI {100 * lo_:+.2f} to {100 * hi_:+.2f}, p = {p_:.3f}. It does "
-      f"top the ensemble split as well ({100 * t2.loc[best2, 'ensemble exact']:.2f}%), so it is "
-      f"not a test-set pick, and it clears the human raters' 68.92%.\n")
+_head = ("It is only just separable on 308 crops" if lo_ > 0
+         else "It is still not separable on 308 crops")
+_ens_top = t2["ensemble exact"].idxmax() == best2
+_ens_txt = (f"It does top the ensemble split as well "
+            f"({100 * t2.loc[best2, 'ensemble exact']:.2f}%), so it is not a test-set pick"
+            if _ens_top else
+            f"It scores {100 * t2.loc[best2, 'ensemble exact']:.2f}% on the ensemble split, "
+            f"below {t2['ensemble exact'].idxmax()}, so choosing it would be a test-set pick")
+_hum_txt = ("clears" if t2.loc[best2, "test exact"] > 0.6892 else "does not clear")
+print(f"- **{_head}.** {best2} is {100 * d_:+.2f} pp against the "
+      f"best single model, 95% CI {100 * lo_:+.2f} to {100 * hi_:+.2f}, p = {p_:.3f}. "
+      f"{_ens_txt}, and it {_hum_txt} the human raters' 68.92%.\n")
 _pairs = [r for r in t2.index if " + " in r and r != "All families"]
 _beaten = sum(t2.loc[r, "test exact"] > t2.loc["All families", "test exact"] for r in _pairs)
 print(f"- **More families is not better.** All {len(names)} together give "

@@ -34,8 +34,8 @@ GRIDS = {
     "cnn": ROOT / "models/03_Medoid_CNN_RandomSearch/01_Categorical_Loss/results",
     "vit": ROOT / "models/04_Medoid_ViT_RandomSearch/01_Categorical_Loss/results",
     "soft": ROOT / "models/05_Medoid_CNN_SoftLabels/01_Categorical_Loss/results",
-    "geo": ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass/results",
-    "cgan": ROOT / "models/08_Medoid_CNN_CGANAug/01_MatchLargestClass/results",
+    "geo": ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal/results",
+    "cgan": ROOT / "models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal/results",
 }
 
 

@@ -127,13 +127,9 @@ that the ranking within the top cluster is noise. So this is "a typical best mod
 ```{python}
 # 1.2
 # The chapter's selected best model, from the geometric-augmentation run rather than the
-# unaugmented grid. The two configurations at the top of that grid are separated by
-# 0.2458 pp of avg_vaf, which is 28 crops of the 11,389-crop augmented pool, so
-# cross-validation does not rank them. The chapter breaks the tie on the held-out
-# ensemble split, where 6848 reaches 68.13% against 7927's 65.71%, and 6848 is rank 1 on
-# avg_vaf_orig. Ranking here on avg_vaf_orig therefore resolves to the model the chapter
-# selects.
-SEARCH = repo_root / "models" / "07_Medoid_CNN_GeomAug" / "01_MatchLargestClass"
+# unaugmented grid: rank 1 on avg_vaf_orig, the rule grid_results.selected_model_id
+# applies for every analysis. It uses cross-validation only.
+SEARCH = repo_root / "models" / "07_Medoid_CNN_GeomAug" / "03_MatchLargestClass_TrainVal"
 
 # Resolve the top model from the results CSV rather than hard-coding a directory name,
 # so this cannot silently point at a stale model if the grid is ever re-run.
@@ -864,18 +860,18 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
 ## 7. Interpretation and Discussion
 
 - **The main overlap number mostly reflects the crops' geometry, not what the model sees.**
-  SHAP puts 79% of its attention inside the lesion, against a baseline of 45% for even
+  SHAP puts 80% of its attention inside the lesion, against a baseline of 45% for even
   attention. That looks like a large effect until the comparison is made fair. A centred
   Gaussian with sigma=12px, a fixed blob that never sees the image, scores 82%, which is
-  higher than the model. The crop is the rater's bounding box around the lesion, so the
+  still higher than the model. The crop is the rater's bounding box around the lesion, so the
   target is reliably central. Favouring the centre alone gives most of the apparent
   agreement.
 
 - **What survives a matched null is small but real, and larger with the medoid crop than
   with the centre-of-overlap crop.** Scoring each map against a *different* crop's lesion
   keeps size and centrality the same, and removes only the match to each image. SHAP beats
-  that null by 0.0143 EBPG (p = 4e-5, 166 of 264 images). Grad-CAM's gap of 0.0067 is not
-  significant (p = 0.17, 126 of 264). An earlier run on the centre-of-overlap crops gave
+  that null by 0.0131 EBPG (p = 3e-5, 168 of 264 images). Grad-CAM's gap of 0.0056 is not
+  significant (p = 0.23, 135 of 264). An earlier run on the centre-of-overlap crops gave
   SHAP only 0.0046. Its cache is no longer in the repository. Switching to the medoid box
   made the image-specific part about three times larger. The
   reason is geometric. The medoid box is the one the other raters' boxes agree with most.
@@ -885,16 +881,16 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
   that the margin is small, but that the obvious baseline is the wrong one.
 
 - **Grad-CAM fails here because of the architecture, not the method or the model.** At the
-  last convolution, its lift is +0.007 and its pointing game 0.250, below the area
+  last convolution, its lift is −0.007 and its pointing game 0.242, below the area
   baseline of 0.452. Section 4.4 finds the cause. The same computation gives a lift of
-  +0.086 at the 29x29 convolution and +0.140 at the 12x12 one. The last layer is 4x4, so
+  +0.082 at the 29x29 convolution and +0.171 at the 12x12 one. The last layer is 4x4, so
   the map has 16 values. Its maximum can only be at one of 16 grid points, most of them
   near the edge, while the baseline counts pixel area. These cannot be compared at that
   resolution. That is why the pointing game can fall below "chance" without the model
   doing anything odd. Any Grad-CAM result on a network this small should give the size of
   the feature map.
 
-- **The two methods disagree far more than expected.** For 104 of 264 images, the maps are
+- **The two methods disagree far more than expected.** For 118 of 264 images, the maps are
   *negatively* correlated pixel by pixel. Hypothesis 3 predicted agreement on the rough
   location and differences in detail. At 4x4, Grad-CAM has no rough location to
   agree on. So the disagreement says little about the model. It is dominated
@@ -903,17 +899,18 @@ for name, col in [("Grad-CAM", "cam_lift"), ("SHAP", "shap_lift")]:
   clearly wrong answer.
 
 - **Attention avoids the background, which is the one clear positive result.** SHAP puts
-  2.6% of its energy on dark background, which is 6.1% of the pixels. It puts 18.5% on leaf
+  2.4% of its energy on dark background, which is 6.1% of the pixels. It puts 17.6% on leaf
   outside the lesion, which is 48.8% of the pixels. Both get less than their share of the
   area, so hypothesis 4 holds. The little attention outside the lesion falls on leaf, not
   on the black surround. The model is not using the crop border or the padding.
 
 - **Looking at the lesion is NOT linked to being right on these crops.** SHAP lift is
-  slightly higher on correctly scored crops than on errors (median +0.368 against +0.345),
-  with Mann-Whitney p = 0.048. For Grad-CAM, p = 0.414. On EBPG itself, rather than the
-  lift, the same comparison gives p = 0.068 for SHAP and 0.987 for Grad-CAM. On the
-  centre-of-overlap crops, the SHAP comparison did reach p = 0.004. So the link does not
-  survive the change of crop and should not be relied on. The model's errors do not come
+  slightly higher on correctly scored crops than on errors (median +0.370 against +0.360),
+  with Mann-Whitney p = 0.37. For Grad-CAM, p = 0.78. On EBPG itself, rather than the
+  lift, the same comparison gives p = 0.58 for SHAP and 0.43 for Grad-CAM. The model the
+  train-only grid selected did reach p = 0.048 on SHAP lift, and the centre-of-overlap
+  crops p = 0.004. So the link depends on the model and the crop, and should not be
+  relied on. The model's errors do not come
   from looking in the wrong place.
 
 - **A warning for anyone reusing this.** The masks pass from R to Python, and the two

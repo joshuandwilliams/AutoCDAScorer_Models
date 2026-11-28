@@ -455,7 +455,7 @@ if _GC.exists():
     _geo = np.load(_GC)["P"]
 else:
     _gids = set(_gr.tie_band(_gr.deduplicate(_gr.load_grid(
-        ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass"))).model_id.astype(int))
+        ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"))).model_id.astype(int))
     import tensorflow as _tf3
     if "_Xt" not in dir():
         sys.path.append(str(ROOT / "src"))
@@ -464,7 +464,7 @@ else:
             ROOT / "data/datasets/medoid_64/medoid_64.npy"))["test_images"], dtype="float32")
     _rows = []
     for _pth in sorted(_glob.glob(str(
-            ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass/results/*/model.keras"))):
+            ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal/results/*/model.keras"))):
         if int(Path(_pth).parent.name.split("_")[-1]) in _gids:
             _rows.append(np.argmax(_tf3.keras.models.load_model(_pth, compile=False)
                                    .predict(_Xt, verbose=0), 1))
@@ -569,9 +569,15 @@ _P["ordinal regression"] = _nd.ordinal_regression.to_numpy()
 
 # The two augmented-training CNNs, added so the comparison spans training regimes as well as
 # model families. Cached alongside the others; delete aug_predictions.npz to rebuild.
+# The geometric CNN is the chapter's selected model (rank 1 on avg_vaf_orig); the cGAN CNN
+# is the top of its grid on avg_vaf. Both ids are resolved from the grids, not written in.
 _AUG = CACHE / "aug_predictions.npz"
-_AUG_SRC = {"CNN, geometric aug": ROOT / "models/07_Medoid_CNN_GeomAug/01_MatchLargestClass/results/*_6848/model.keras",
-            "CNN, cGAN aug": ROOT / "models/08_Medoid_CNN_CGANAug/01_MatchLargestClass/results/*_3590/model.keras"}
+_GEO_DIR = ROOT / "models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal"
+_CGAN_DIR = ROOT / "models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal"
+GEO_ID = _gr.selected_model_id(_GEO_DIR)
+CGAN_ID = _gr.selected_model_id(_CGAN_DIR, "avg_vaf")
+_AUG_SRC = {"CNN, geometric aug": _GEO_DIR / f"results/*_{GEO_ID}/model.keras",
+            "CNN, cGAN aug": _CGAN_DIR / f"results/*_{CGAN_ID}/model.keras"}
 if _AUG.exists():
     _az = np.load(_AUG)
     for _k in _AUG_SRC:
@@ -636,7 +642,7 @@ predictions. So both rows are normalised before subtracting, and each cell is a 
 row proportion.
 
 ```{python}
-#| fig-cap: "Selected best model (geometric-augmentation CNN 6848) minus human raters, as a change in row proportion on the 308 test CDAs."
+#| fig-cap: "Selected best model (geometric-augmentation CNN 6843) minus human raters, as a change in row proportion on the 308 test CDAs."
 # 4b-ii.1
 from matplotlib.patches import Rectangle as _Rect
 
@@ -647,8 +653,8 @@ from matplotlib.patches import Rectangle as _Rect
 # zero column and the two are then directly comparable.
 _hum = pd.read_csv(ROOT / "analyses/02_human_performance/thesis_plots/human_confusion_matrix.csv",
                    index_col=0).to_numpy(dtype=float)
-# Model 6848 from models/07, the chapter's selected best model: rank 1 of 8,640 on
-# validation accuracy over original crops and top of the ensemble split. NOT _P["CNN"],
+# Model GEO_ID from models/07, the chapter's selected best model: rank 1 of 8,640 on
+# validation accuracy over original crops. NOT _P["CNN"],
 # which is 3606, the top of the unaugmented grid.
 BEST_MODEL = "CNN, geometric aug"
 _cnn_cm = np.zeros((7, 7))
@@ -704,7 +710,7 @@ print(f"diagonal change: {np.diag(_dif).round(3)}")
 HUMAN_EXACT, HUMAN_NEAR = 0.6892, 0.9280
 _p = np.asarray(_P[BEST_MODEL])
 _B = np.random.default_rng(0).integers(0, len(yt), (20000, len(yt)))
-print(f"model 6848: exact {100 * (_p == yt).mean():.2f}%, "
+print(f"model {GEO_ID}: exact {100 * (_p == yt).mean():.2f}%, "
       f"near-miss {100 * (np.abs(_p - yt) <= 1).mean():.2f}%")
 for _n, _ok, _h in [("exact", (_p == yt).astype(float), HUMAN_EXACT),
                     ("near-miss", (np.abs(_p - yt) <= 1).astype(float), HUMAN_NEAR)]:
@@ -916,13 +922,13 @@ choice is made on the 455-crop `ensemble` split, and every number is reported on
 - **`analyses/14_ensembling` answers the ensembling question, not this document (§5).**
   That document tests seven ensemble designs against the diversity measured here. No
   combining rule can be told apart from the best single model on 308 test crops. The rule
-  that looks best on the ensemble split, a greedy committee, drops 3.46 pp on test. Single
-  models in that pool range from 56.82 to 67.53% on test, and the fixed rules from 64.94 to
+  that looks best on the ensemble split, a greedy committee, drops 5.19 pp on test. Single
+  models in that pool range from 56.82 to 66.88% on test, and the fixed rules from 64.94 to
   68.51%. So a committee frees you from the lottery of picking one model, rather than
   adding accuracy.
 
 - **A few images are probably mislabelled (§4).** Only a handful are almost unanimous
-  *and* off by 2 or more, such as a recorded 2 that all 85 committee models call 4. These
+  *and* off by 2 or more, such as a recorded 2 that all 91 committee models call 4. These
   are worth checking again. The much larger set off by one is ambiguity between adjacent
   scores, not bad labels.
 
