@@ -26,6 +26,14 @@ class TestSettingKey:
         g = grid([(0, 8, np.nan, 1e-4, 0.60), (1, 8, np.nan, 1e-3, 0.64)])
         assert setting_key(g).nunique() == 1
 
+    def test_macro_accuracies_take_no_part(self):
+        # The train+val reruns record these three; a run that differed only in them is
+        # still the same setting.
+        g = grid([(0, 8, np.nan, 1e-4, 0.60), (1, 8, np.nan, 1e-3, 0.64)])
+        for col in ("avg_vaf_orig_macro", "avg_vaf_aug_macro", "avg_vaf_macro"):
+            g[col] = [0.5, 0.7]
+        assert setting_key(g).nunique() == 1
+
 
 class TestDeduplicate:
     def test_keeps_the_best_run_of_each_setting(self):
