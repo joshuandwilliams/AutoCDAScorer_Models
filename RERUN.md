@@ -1,5 +1,27 @@
 # Rerun: augmented pools built from train+val
 
+**Status: done (28/11/2026).** Both grids finished all 8,640 settings on the cluster
+(`models/07_Medoid_CNN_GeomAug/03_MatchLargestClass_TrainVal` and
+`models/08_Medoid_CNN_CGANAug/03_MatchLargestClass_TrainVal`). The analyses on this branch
+read them. `analyses/trainval_rerun/trainval_rerun.qmd` compares them with the train-only
+grids, and its old column reproduces every Chapter 3 number it lists. `main` keeps the
+train-only results that the submitted thesis reports.
+
+What happened during the run:
+
+- 32 tasks of the cGAN array (25251830) hit the 2-day limit while training. Each one had
+  already claimed its next setting on `next.txt`, so 32 settings were never trained.
+  `rerun_missing.slurm.sh` retrained exactly those 32 (`missing_indices.txt`, through
+  `run_grid(indices=...)`), and `finalize_rerun.slurm.sh` merged every part file and
+  checked that each index 0-8639 appears once. No geometric task timed out.
+- The chapter's selected model is now resolved by `grid_results.chapter_model_id`: the
+  better of the top two settings by `avg_vaf` on the ensemble split, as Chapter 3
+  describes. It gives 6848 on the train-only grid and 7928 on the train+val grid.
+- AutoCDAScorer and `analyses/package_export` were not updated. The package still ships
+  the train-only models.
+
+The plan as it was written before the run follows.
+
 ## Why
 
 `models/07` (geometric) and `models/08` (cGAN) cross-validated over the training partition
